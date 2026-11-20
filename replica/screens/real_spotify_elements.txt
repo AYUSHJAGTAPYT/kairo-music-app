@@ -1,0 +1,43 @@
+[464,2037][616,2099] | TEXT: dismiss | DESC:  | ID: 
+[46,123][136,213] | TEXT:  | DESC: Go to profile and settings | ID: 
+[580,143][728,193] | TEXT: Podcasts | DESC:  | ID: 
+[371,143][467,193] | TEXT: Music | DESC:  | ID: 
+[215,143][258,193] | TEXT: All | DESC:  | ID: 
+[203,303][408,353] | TEXT: Liked Songs | DESC:  | ID: 
+[709,278][1012,378] | TEXT: Gym workout Hindi songs | DESC:  | ID: 
+[203,461][468,511] | TEXT: Illuminati Radio | DESC:  | ID: 
+[709,436][1012,536] | TEXT: GYM Hindi Playlist 🦍 | DESC:  | ID: 
+[203,594][505,694] | TEXT: TRENDING BADDIE SONGS  2026 (OCTOBER) 🩷🎀- Udi Udi, Kalyani, Sheesha , Bairan, Majboor. | DESC:  | ID: 
+[709,594][1012,694] | TEXT: KALYANI 🍁 [ Hindi Version ] | DESC:  | ID: 
+[203,777][388,827] | TEXT: I-Pop Icons | DESC:  | ID: 
+[709,752][1012,852] | TEXT: BRAZILIAN PHONK ᴮᴿ 2026 🔥 | DESC:  | ID: 
+[45,959][370,1027] | TEXT: Jump back in | DESC:  | ID: 
+[45,1505][477,1605] | TEXT: GYM POWER #ALPHA MALE #SIGMA +10,000,000 | DESC:  | ID: 
+[45,1611][232,1661] | TEXT: Phonknight | DESC:  | ID: 
+[522,1050][954,1482] | TEXT:  | DESC: Bollywood Dance Music. Sachin-Jigar, Shashwat Sachdev, Badshah, Neha Kakkar, Anu Malik | ID: 
+[522,1511][954,1611] | TEXT: Sachin-Jigar, Shashwat Sachdev, Badshah, Neha Kakkar, Anu Malik | DESC:  | ID: 
+[522,1611][712,1661] | TEXT: Limited ads | DESC:  | ID: 
+[999,1050][1080,1482] | TEXT:  | DESC: Trending Valentine's Hits . A.R. Rahman, Atif Aslam, Mithoon, Shashwat Sachdev, Amit Trivedi | ID: 
+[999,1511][1080,1611] | TEXT: A.R. Rahman, Atif Aslam, Mithoon, Shashwat Sachdev, Amit Trivedi | DESC:  | ID: 
+[45,1756][838,1824] | TEXT: Albums featuring songs you like | DESC:  | ID: 
+[45,2302][87,2340] | TEXT: EP | DESC:  | ID: 
+[0,0][0,0] | TEXT: BAILA LENTO | DESC:  | ID: 
+[0,0][0,0] | TEXT: sma$her, MC DA$ILVA | DESC:  | ID: 
+[522,2302][629,2340] | TEXT: Album | DESC:  | ID: 
+[0,0][0,0] | TEXT: Kohram | DESC:  | ID: 
+[0,0][0,0] | TEXT: Dhanda Nyoliwala | DESC:  | ID: 
+[999,2302][1080,2340] | TEXT: Album | DESC:  | ID: 
+[0,0][0,0] | TEXT: Prince (Original Motion Picture Soundtrack) | DESC:  | ID: 
+[0,0][0,0] | TEXT: Sachin Gupta, Sameer Anjaan | DESC:  | ID: 
+[23,1982][1057,2140] | TEXT:  | DESC: Now Playing Bar | ID: com.spotify.music:id/now_playing_bar_layout
+[192,1982][661,2140] | TEXT:  | DESC: Currently playing track | ID: com.spotify.music:id/tracks_carousel_view
+[192,2010][661,2061] | TEXT: Majboor • Sheheryar Rehan, Zoha Waseem | DESC: Majboor • Sheheryar Rehan, Zoha Waseem | ID: com.spotify.music:id/track_info_view_title
+[237,2066][309,2108] | TEXT: TWS. | DESC:  | ID: 
+[695,2005][808,2118] | TEXT:  | DESC: Connect to a device. Opens the devices menu | ID: 
+[808,2005][921,2118] | TEXT:  | DESC: Item added | ID: com.spotify.music:id/add_to_button
+[921,2005][1034,2118] | TEXT:  | DESC: Play | ID: com.spotify.music:id/play_pause_button
+[0,2163][216,2298] | TEXT:  | DESC: Home, Tab 1 of 5 | ID: 
+[216,2163][432,2298] | TEXT:  | DESC: Search, Tab 2 of 5 | ID: 
+[432,2163][648,2298] | TEXT:  | DESC: Your Library, Tab 3 of 5 | ID: 
+[648,2163][864,2298] | TEXT:  | DESC: Premium, Tab 4 of 5 | ID: 
+[864,2163][1080,2298] | TEXT:  | DESC: Create, Tab 5 of 5 | ID: 

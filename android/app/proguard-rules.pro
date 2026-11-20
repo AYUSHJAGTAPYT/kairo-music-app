@@ -1,0 +1,6 @@
+-dontwarn java.beans.**
+-dontwarn javax.annotation.**
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.schabi.newpipe.extractor.** { *; }
+-keep class com.example.legit_spotify_app.** { *; }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod

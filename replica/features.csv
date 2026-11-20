@@ -1,0 +1,39 @@
+feature,area,priority,original,clone,notes
+Bottom navigation 5 tabs (Home Search Library Premium Create),shell,must,yes,yes,5 tabs matching 2026 Android Spotify
+Floating Mini-Player with song title artist crimson background play/pause,shell,must,yes,yes,#6E0A10 canvas with connect button and live progress
+Top bar user avatar "A" navigating to Profile,home,must,yes,yes,Terracotta circle with white A
+Top bar filter pills (All Music Podcasts) with active state toggle,home,must,yes,yes,Tapping filters changes active pill
+Quick picks 8-grid with real authentic cover art,home,must,yes,yes,Cover art extracted from phone screenshots
+Jump back in section with horizontal scrolling albums,home,must,yes,yes,Features GYM POWER and Bollywood Dance
+Albums featuring songs you like carousel,home,must,yes,yes,Features Baila Lento and Kohram
+Tap song on Home to play audio and launch Now Playing,home,must,yes,yes,Streams via NewPipeExtractor
+Search screen with sticky "What do you want to listen to?",search,must,yes,yes,Includes camera scan CTA and white rounded input
+Browse all category cards with rotated cover art,search,must,yes,yes,Music Podcasts Live Events Home of I-Pop Made For You
+Multi-source search engine with live track artist album matching,search,must,yes,yes,Spotube architecture with live search and high-res artwork
+Trending in India search pills and persistent recent searches,search,must,yes,yes,Arijit Singh Punjabi 101 with clear and delete
+Spotify code camera scanner modal,search,should,yes,yes,Matching Scanning for Spotify codes.png from UI kit
+Discover something new video story carousels,search,should,yes,yes,#bollywood #punjabi lofi #enthusiast
+Your Library header with profile avatar and search/add,library,must,yes,yes,Matches phone layout
+Content filter pills (Playlists Artists) in library,library,must,yes,yes,Filters library items
+Recents sort bar with sort order indicator,library,must,yes,yes,Includes list/grid toggle icon
+Pinned Liked Songs tile in Spotify green with heart,library,must,yes,yes,Opens Liked Songs screen (58 songs)
+Artist list with circular avatar and artist subtitle,library,must,yes,yes,B Praak Neha Kakkar Badshah Arijit Singh
+Fullscreen Now Playing with full-bleed square album art,now playing,must,yes,yes,Displays high-res artwork (944x944)
+Playing from Playlist context header with options menu,now playing,must,yes,yes,Includes subtitle and more options
+Song title and artist with explicit E badge and green checkmark,now playing,must,yes,yes,Item added checkmark toggle
+Scrubbable seekbar with live elapsed and total time,now playing,must,yes,yes,Wired to positionStream and durationStream
+Playback controls (Shuffle Previous Play/Pause Next Sleep Timer),now playing,must,yes,yes,Interactive shuffle and sleep timer
+Accessory controls (Device Connect TWS Share Queue),now playing,must,yes,yes,Shows active Bluetooth device TWS.
+Expandable Lyrics preview card at bottom,now playing,should,yes,yes,Lyrics preview card
+Liked Songs playlist screen with purple gradient header,playlist,must,yes,yes,Gradient #450AF5 to #28078A to black
+Shuffle and Giant green Play button,playlist,must,yes,yes,Floating green play button #1ED760
+Live tracklist with audio streaming on tap,playlist,must,yes,yes,10 tracks wired to audio player
+User Profile screen with terracotta avatar and user name,profile,must,yes,yes,Ayush Jagtap with follower stats
+Profile menu items (Add account Recents Updates Settings),profile,must,yes,yes,Exact menu items from phone dump
+Create bottom sheet with Playlist Blend Jam Collaborative,create,must,yes,yes,4 interactive options
+Interactive Create Playlist naming modal sheet,create,must,yes,yes,Creates playlist and adds to library
+Interactive Blend taste match friend pairing,create,should,yes,yes,Two-circle illustration with shareable invite
+Interactive Jam real-time listening session screen,create,should,yes,yes,Session host with phone speaker status
+Explore Premium Standard ₹139/month tier and feature list,premium,must,yes,yes,Ad-free offline listening tiers
+Native Android NewPipe audio stream extractor,engine,must,yes,yes,Runs native Java OkHttp extractor without bot rate-limits
+Fallback audio streams for instant high-fidelity playback,engine,must,yes,yes,Guarantees instant music playback

@@ -1,0 +1,51 @@
+Real elements: 43, Clone elements: 27
+
+--- REAL TOP 20 BOUNDS ---
+  [464,2037][616,2099] : dismiss
+  [46,123][136,213] : Go to profile and settings
+  [580,143][728,193] : Podcasts
+  [371,143][467,193] : Music
+  [215,143][258,193] : All
+  [203,303][408,353] : Liked Songs
+  [709,278][1012,378] : Gym workout Hindi songs
+  [203,461][468,511] : Illuminati Radio
+  [709,436][1012,536] : GYM Hindi Playlist 🦍
+  [203,594][505,694] : TRENDING BADDIE SONGS  2026 (OCTOBER) 🩷🎀- Udi Udi, Kalyani, Sheesha , Bairan, Majboor.
+  [709,594][1012,694] : KALYANI 🍁 [ Hindi Version ]
+  [203,777][388,827] : I-Pop Icons
+  [709,752][1012,852] : BRAZILIAN PHONK ᴮᴿ 2026 🔥
+  [45,959][370,1027] : Jump back in
+  [45,1505][477,1605] : GYM POWER #ALPHA MALE #SIGMA +10,000,000
+  [45,1611][232,1661] : Phonknight
+  [522,1050][954,1482] : Bollywood Dance Music. Sachin-Jigar, Shashwat Sachdev, Badshah, Neha Kakkar, Anu Malik
+  [522,1511][954,1611] : Sachin-Jigar, Shashwat Sachdev, Badshah, Neha Kakkar, Anu Malik
+  [522,1611][712,1661] : Limited ads
+  [999,1050][1080,1482] : Trending Valentine's Hits . A.R. Rahman, Atif Aslam, Mithoon, Shashwat Sachdev, Amit Trivedi
+
+--- CLONE TOP 20 BOUNDS ---
+  [45,134][141,229] : A
+  [174,138][296,225] : All
+  [318,138][493,225] : Music
+  [515,138][741,225] : Podcasts
+  [45,263][529,419] : Liked Songs
+  [551,263][1035,419] : Gym workout Hindi songs
+  [45,442][529,598] : Illuminati Radio
+  [551,442][1035,598] : GYM Hindi Playlist 🦍
+  [45,620][529,776] : TRENDING BADDIE SONGS 🩷🎀
+  [551,620][1035,776] : KALYANI 🍁 [ Hindi Version ]
+  [45,799][529,955] : I-Pop Icons
+  [551,799][1035,955] : BRAZILIAN PHONK ᴮᴿ 2026 🔥
+  [45,1022][1035,1110] : Jump back in
+  [45,1143][478,1692] : GYM POWER #ALPHA MALE
+Phonknight
+  [478,1143][911,1692] : Bollywood Dance Music
+Sachin-Jigar, Badshah...
+  [911,1143][1080,1692] : Trending Valentine's Hits
+Arijit Singh, Atif Aslam...
+  [45,1748][1035,1835] : Albums featuring songs you like
+  [45,1869][478,2298] : BAILA LENTO
+EP • sma$her, MC DA$ILVA
+  [478,1869][911,2298] : Kohram
+Album • Dhanda Nyoliwala
+  [911,1869][1080,2298] : Prince (Soundtrack)
+Album • Sachin Gupta, Atif Aslam

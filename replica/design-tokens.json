@@ -1,0 +1,59 @@
+{
+  "name": "Spotify Android Design System",
+  "version": "2026.10",
+  "color": {
+    "background": {
+      "default": "#121212",
+      "surface": "#1E1E1E",
+      "card": "#282828",
+      "elevated": "#333333"
+    },
+    "brand": {
+      "primary": "#1ED760",
+      "primaryHover": "#1FDF64",
+      "primaryPressed": "#169C46",
+      "gradientLikedStart": "#450AF5",
+      "gradientLikedEnd": "#8E24AA",
+      "nowPlayingCanvas": "#6E0A10"
+    },
+    "text": {
+      "primary": "#FFFFFF",
+      "secondary": "#B3B3B3",
+      "muted": "#777777",
+      "inverse": "#000000"
+    },
+    "avatar": {
+      "terracotta": "#C78461"
+    }
+  },
+  "typography": {
+    "fontFamily": "Montserrat, Circular, sans-serif",
+    "sizes": {
+      "display": 28,
+      "h1": 22,
+      "h2": 18,
+      "body": 14,
+      "subtext": 12,
+      "caption": 11
+    },
+    "weights": {
+      "bold": "700",
+      "black": "900",
+      "medium": "500",
+      "regular": "400"
+    }
+  },
+  "spacing": {
+    "paddingScreenHorizontal": 16,
+    "gridSpacing": 8,
+    "cardSpacing": 14,
+    "bottomNavHeight": 64,
+    "miniPlayerHeight": 56
+  },
+  "borderRadius": {
+    "tile": 4,
+    "card": 6,
+    "pill": 20,
+    "buttonRound": 52
+  }
+}
