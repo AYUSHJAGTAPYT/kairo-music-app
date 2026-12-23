@@ -18,15 +18,12 @@ class CurrentUserNotifier extends AsyncNotifier<UserAccount?> {
   }
 
   Future<void> login(String email, [String? password]) async {
-    state = const AsyncValue.loading();
-    state = await AsyncValue.guard(() async {
-      final service = ref.read(userSessionServiceProvider);
-      final success = await service.login(email, password);
-      if (!success) {
-        throw Exception("Invalid credentials or account does not exist. Please sign up.");
-      }
-      return service.activeAccount;
-    });
+    final service = ref.read(userSessionServiceProvider);
+    final success = await service.login(email, password);
+    if (!success) {
+      throw Exception("Invalid credentials or account does not exist. Please check your password or sign up.");
+    }
+    state = AsyncValue.data(service.activeAccount);
   }
 
   Future<void> signUp({

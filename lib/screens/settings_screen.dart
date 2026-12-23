@@ -1,5 +1,11 @@
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../theme.dart';
 import '../widgets/mini_player.dart';
 import 'profile_screen.dart';
 import '../widgets/listening_on_modal.dart';
@@ -7,6 +13,7 @@ import '../providers/user_session_provider.dart';
 import '../providers/language_provider.dart';
 import 'onboarding/signup_flow_screens.dart';
 import '../services/app_update_service.dart';
+import '../services/subscription_service.dart';
 import '../widgets/update_modal.dart';
 import '../services/sponsorblock_service.dart';
 import '../services/playback_effects_service.dart';
@@ -24,12 +31,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _explicitContent = true;
   bool _gaplessPlayback = true;
   bool _carMode = false;
+  bool _keepScreenOn = false;
   bool _privateSession = false;
   bool _friendActivity = true;
   String _audioQuality = "Very High (320kbps Lossless)";
   bool _isCheckingUpdate = false;
   bool _canvasEnabled = true;
   String _videoQuality = "Auto (720p HD)";
+  double? _cacheMb;
   int _crossfadeSeconds = PlaybackEffectsService().crossfadeSeconds;
   bool _normalizeVolume = PlaybackEffectsService().normalizeVolume;
   SpotifyVolumeLevel _volumeLevel = PlaybackEffectsService().volumeLevel;
@@ -42,16 +51,93 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _normalizeVolume = PlaybackEffectsService().normalizeVolume;
     _volumeLevel = PlaybackEffectsService().volumeLevel;
     _sponsorBlockEnabled = SponsorBlockService().isEnabled;
+    _loadSettings();
+    _computeCacheSize();
+  }
+
+  Future<void> _loadSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _dataSaver = prefs.getBool('kairo_data_saver') ?? false;
+      _explicitContent = prefs.getBool('kairo_explicit_content') ?? true;
+      _gaplessPlayback = prefs.getBool('kairo_gapless_playback') ?? true;
+      _carMode = prefs.getBool('kairo_car_mode') ?? false;
+      _keepScreenOn = prefs.getBool('kairo_keep_screen_on') ?? false;
+      _privateSession = prefs.getBool('kairo_private_session') ?? false;
+      _friendActivity = prefs.getBool('kairo_friend_activity') ?? true;
+      _canvasEnabled = prefs.getBool('kairo_canvas_enabled') ?? true;
+      _audioQuality = prefs.getString('kairo_audio_quality') ??
+          prefs.getString('spotify_audio_quality') ??
+          "Very High (320kbps Lossless)";
+      _videoQuality = prefs.getString('kairo_video_quality') ?? "Auto (720p HD)";
+    });
+  }
+
+  Future<void> _saveBool(String key, bool val) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(key, val);
+  }
+
+  Future<void> _saveString(String key, String val) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(key, val);
+  }
+
+  Future<void> _computeCacheSize() async {
+    try {
+      final tempDir = await getTemporaryDirectory();
+      int totalBytes = 0;
+      if (tempDir.existsSync()) {
+        for (final entry in tempDir.listSync(recursive: true, followLinks: false)) {
+          if (entry is File) {
+            final base = entry.uri.pathSegments.isNotEmpty ? entry.uri.pathSegments.last : '';
+            if (base.startsWith('kairo_update')) continue;
+            totalBytes += entry.lengthSync();
+          }
+        }
+      }
+      if (mounted) {
+        setState(() => _cacheMb = totalBytes / (1024 * 1024));
+      }
+    } catch (_) {
+      if (mounted) setState(() => _cacheMb = 0.0);
+    }
+  }
+
+  Future<void> _clearCache() async {
+    final freedMb = _cacheMb ?? 0.0;
+    try {
+      final tempDir = await getTemporaryDirectory();
+      if (tempDir.existsSync()) {
+        for (final entry in tempDir.listSync(recursive: false)) {
+          final base = entry.uri.pathSegments.isNotEmpty ? entry.uri.pathSegments.last : '';
+          if (base.startsWith('kairo_update')) continue;
+          try {
+            entry.deleteSync(recursive: true);
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    await _computeCacheSize();
+    if (mounted) {
+      HapticFeedback.mediumImpact();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Cache cleared (${freedMb.toStringAsFixed(1)} MB freed)")),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final userAsync = ref.watch(currentUserProvider);
     final user = userAsync.value;
-    final name = user?.name ?? "Kairo User";
-    final initial = user?.avatarInitial ?? (name.isNotEmpty ? name[0].toUpperCase() : "K");
+    final name = AppTheme.sanitizeDisplayName(user?.name, fallback: "Kairo User");
+    final initial = AppTheme.safeInitial(name, existingInitial: user?.avatarInitial);
     final avatarColor = Color(user?.avatarColorValue ?? 0xFF1ED760);
-    final email = user?.email ?? "user@kairo.app";
+    final email = (user?.email != null && user!.email.trim().isNotEmpty) ? user.email.trim() : "Not set";
+    final sub = SubscriptionService.instance.currentSubscription;
+    final planLabel = (sub != null && sub.isActive) ? sub.planDisplayTitle : "Free Tier";
 
     final strings = ref.watch(appStringsProvider);
     final currentLang = ref.watch(appLanguageProvider);
@@ -142,8 +228,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               // Setting Items matching Settings.png 1:1
               _buildSettingItem(
                 title: strings.account,
-                subtitle: "$name • $email (Premium 320kbps)",
-                onTap: () => _showAccountInfo(context, name, email),
+                subtitle: "$name • $planLabel",
+                onTap: () => _showAccountInfo(context, name, email, planLabel),
               ),
 
               _buildSwitchItem(
@@ -152,6 +238,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 value: _dataSaver,
                 onChanged: (val) {
                   setState(() => _dataSaver = val);
+                  _saveBool('kairo_data_saver', val);
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(content: Text("${strings.dataSaver} ${val ? 'enabled' : 'disabled'}")),
                   );
@@ -168,7 +255,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 title: strings.playback,
                 subtitle: strings.playbackSubtitle,
                 value: _gaplessPlayback,
-                onChanged: (val) => setState(() => _gaplessPlayback = val),
+                onChanged: (val) {
+                  setState(() => _gaplessPlayback = val);
+                  _saveBool('kairo_gapless_playback', val);
+                },
               ),
 
               // Crossfade (0s - 12s) matching Settings.png
@@ -263,14 +353,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 title: "Canvas",
                 subtitle: "Display short, looping visuals on tracks",
                 value: _canvasEnabled,
-                onChanged: (val) => setState(() => _canvasEnabled = val),
+                onChanged: (val) {
+                  setState(() => _canvasEnabled = val);
+                  _saveBool('kairo_canvas_enabled', val);
+                },
               ),
 
               _buildSwitchItem(
                 title: strings.explicitContent,
                 subtitle: strings.explicitContentSubtitle,
                 value: _explicitContent,
-                onChanged: (val) => setState(() => _explicitContent = val),
+                onChanged: (val) {
+                  setState(() => _explicitContent = val);
+                  _saveBool('kairo_explicit_content', val);
+                },
               ),
 
               _buildSettingItem(
@@ -305,12 +401,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
               _buildSettingItem(
                 title: strings.storage,
-                subtitle: "142 MB cached • Clear cache",
-                onTap: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text("Cache cleared (142 MB freed)")),
-                  );
-                },
+                subtitle: _cacheMb == null
+                    ? "Calculating cache... • Clear cache"
+                    : "${_cacheMb!.toStringAsFixed(1)} MB cached • Tap to clear cache",
+                onTap: _clearCache,
               ),
 
               const SizedBox(height: 16),
@@ -440,8 +534,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           const Positioned(
             left: 8,
             right: 8,
-            bottom: 12,
-            child: MiniPlayer(),
+            bottom: 8,
+            child: SafeArea(
+              top: false,
+              child: MiniPlayer(),
+            ),
           ),
         ],
       ),
@@ -641,7 +738,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  void _showAccountInfo(BuildContext context, String name, String email) {
+  void _showAccountInfo(BuildContext context, String name, String email, String planLabel) {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -655,7 +752,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             const SizedBox(height: 8),
             Text("Email: $email", style: const TextStyle(color: Colors.white70)),
             const SizedBox(height: 8),
-            const Text("Plan: Kairo Premium (Unlimited Skips, 320kbps CD Audio)", style: TextStyle(color: Color(0xFF1ED760))),
+            Text("Plan: $planLabel", style: const TextStyle(color: Color(0xFF1ED760), fontFeatures: [FontFeature.tabularFigures()])),
           ],
         ),
         actions: [
@@ -682,10 +779,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               child: Text("Streaming Audio Quality", style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
             ),
             ...["Automatic (Recommended)", "Normal (96kbps)", "High (160kbps)", "Very High (320kbps Lossless)"].map((q) => ListTile(
-              title: Text(q, style: TextStyle(color: _audioQuality.contains(q.split(' ').first) ? const Color(0xFF1ED760) : Colors.white)),
-              trailing: _audioQuality.contains(q.split(' ').first) ? const Icon(Icons.check, color: Color(0xFF1ED760)) : null,
+              title: Text(q, style: TextStyle(color: _audioQuality == q ? const Color(0xFF1ED760) : Colors.white)),
+              trailing: _audioQuality == q ? const Icon(Icons.check, color: Color(0xFF1ED760)) : null,
               onTap: () {
                 setState(() => _audioQuality = q);
+                _saveString('kairo_audio_quality', q);
                 Navigator.pop(ctx);
               },
             )),
@@ -713,6 +811,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               trailing: _videoQuality == q ? const Icon(Icons.check, color: Color(0xFF1ED760)) : null,
               onTap: () {
                 setState(() => _videoQuality = q);
+                _saveString('kairo_video_quality', q);
                 Navigator.pop(ctx);
               },
             )),
@@ -924,6 +1023,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   onChanged: (val) {
                     setModalState(() => _carMode = val);
                     setState(() => _carMode = val);
+                    _saveBool('kairo_car_mode', val);
                   },
                 ),
                 SwitchListTile(
@@ -931,8 +1031,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   title: const Text("Keep Screen On", style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
                   subtitle: const Text("Keeps Kairo open and visible while driving", style: TextStyle(color: Colors.white54, fontSize: 13)),
                   activeThumbColor: const Color(0xFF1ED760),
-                  value: true,
-                  onChanged: (val) {},
+                  value: _keepScreenOn,
+                  onChanged: (val) {
+                    setModalState(() => _keepScreenOn = val);
+                    setState(() => _keepScreenOn = val);
+                    _saveBool('kairo_keep_screen_on', val);
+                  },
                 ),
                 const SizedBox(height: 12),
               ],
@@ -969,6 +1073,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   onChanged: (val) {
                     setModalState(() => _privateSession = val);
                     setState(() => _privateSession = val);
+                    _saveBool('kairo_private_session', val);
                   },
                 ),
                 SwitchListTile(
@@ -980,6 +1085,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   onChanged: (val) {
                     setModalState(() => _friendActivity = val);
                     setState(() => _friendActivity = val);
+                    _saveBool('kairo_friend_activity', val);
                   },
                 ),
                 const SizedBox(height: 12),
@@ -1063,7 +1169,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     if (!mounted) return;
 
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       backgroundColor: const Color(0xFF1E1E1E),
       isScrollControlled: true,
@@ -1106,7 +1212,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               decoration: InputDecoration(
                 filled: true,
                 fillColor: const Color(0xFF282828),
-                hintText: "e.g. intelligent-heisenberg/kairo",
+                hintText: "e.g. AYUSHJAGTAPYT/kairo-music-app",
                 hintStyle: const TextStyle(color: Colors.white38),
                 prefixIcon: const Icon(Icons.code, color: Color(0xFF1ED760)),
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
@@ -1117,14 +1223,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                ActionChip(
-                  backgroundColor: const Color(0xFF282828),
-                  side: const BorderSide(color: Color(0xFF1ED760), width: 0.8),
-                  label: const Text("Local Wi-Fi Server (192.168.0.100)", style: TextStyle(color: Color(0xFF1ED760), fontSize: 11, fontWeight: FontWeight.w600)),
-                  onPressed: () {
-                    controller.text = "http://192.168.0.100:8888/api/release";
-                  },
-                ),
+                if (kDebugMode)
+                  ActionChip(
+                    backgroundColor: const Color(0xFF282828),
+                    side: const BorderSide(color: Color(0xFF1ED760), width: 0.8),
+                    label: const Text("Local Wi-Fi Server (192.168.0.100)", style: TextStyle(color: Color(0xFF1ED760), fontSize: 11, fontWeight: FontWeight.w600)),
+                    onPressed: () {
+                      controller.text = "http://192.168.0.100:8888/api/release";
+                    },
+                  ),
                 ActionChip(
                   backgroundColor: const Color(0xFF282828),
                   side: const BorderSide(color: Colors.white24, width: 0.8),
@@ -1138,36 +1245,37 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             const SizedBox(height: 20),
             Row(
               children: [
-                Expanded(
-                  child: OutlinedButton(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: const BorderSide(color: Colors.white30),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+                if (kDebugMode) ...[
+                  Expanded(
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Colors.white30),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+                      ),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        if (!mounted) return;
+                        UpdateModal.show(
+                          context,
+                          const AppUpdateInfo(
+                            currentVersion: AppUpdateService.currentVersion,
+                            latestVersion: "9.9.9",
+                            currentBuildNumber: AppUpdateService.currentBuildNumber,
+                            latestBuildNumber: 999,
+                            title: "Kairo Preview Update",
+                            releaseNotes: "Preview update flow in debug mode.",
+                            apkUrl: "https://github.com/AYUSHJAGTAPYT/kairo-music-app/releases/latest",
+                            apkSizeBytes: 85392011,
+                            isUpdateAvailable: true,
+                          ),
+                        );
+                      },
+                      child: const Text("Preview UI"),
                     ),
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      if (!mounted) return;
-                      // Preview test update dialog
-                      UpdateModal.show(
-                        context,
-                        const AppUpdateInfo(
-                          currentVersion: AppUpdateService.currentVersion,
-                          latestVersion: "1.0.1",
-                          currentBuildNumber: AppUpdateService.currentBuildNumber,
-                          latestBuildNumber: 2,
-                          title: "Kairo v1.1.0",
-                          releaseNotes: "Real-time synchronized lyrics integration\nHigh-fidelity 320kbps CD lossless stream optimizations\n18-language global search engine\nBackground playback and notification stability",
-                          apkUrl: "https://github.com/intelligent-heisenberg/kairo/releases/download/v1.1.0/app-release.apk",
-                          apkSizeBytes: 85392011,
-                          isUpdateAvailable: true,
-                        ),
-                      );
-                    },
-                    child: const Text("Preview UI"),
                   ),
-                ),
-                const SizedBox(width: 12),
+                  const SizedBox(width: 12),
+                ],
                 Expanded(
                   child: ElevatedButton(
                     style: ElevatedButton.styleFrom(
@@ -1198,6 +1306,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ],
         ),
       ),
-    );
+    ).whenComplete(controller.dispose);
   }
 }

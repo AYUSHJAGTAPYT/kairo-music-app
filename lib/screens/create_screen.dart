@@ -5,9 +5,10 @@ import '../providers.dart';
 import '../providers/user_session_provider.dart';
 import '../services/jam_service.dart';
 import '../services/subscription_service.dart';
-import '../widgets/jam_session_modal.dart';
 import '../widgets/blend_create_modal.dart';
 import '../widgets/collaborative_playlist_modal.dart';
+import '../widgets/jam_session_modal.dart';
+import '../widgets/kairo_ui.dart';
 import 'playlist_screen.dart';
 
 class CreateScreen extends ConsumerWidget {
@@ -31,8 +32,9 @@ class CreateScreen extends ConsumerWidget {
         ),
         centerTitle: false,
       ),
-      body: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+      body: SingleChildScrollView(
+        physics: const BouncingScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16.0, 8.0, 16.0, 160.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -93,8 +95,10 @@ class CreateScreen extends ConsumerWidget {
     required Color color,
     required VoidCallback onTap,
   }) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
+    return PressableScale(
+      enableHaptic: true,
+      pressedScale: 0.97,
+      borderRadius: BorderRadius.circular(10),
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 8.0),
@@ -218,21 +222,24 @@ class CreateScreen extends ConsumerWidget {
                         borderRadius: BorderRadius.circular(24),
                       ),
                     ),
-                    onPressed: () {
-                      final name = controller.text.trim().isNotEmpty ? controller.text.trim() : "My Playlist";
+                    onPressed: () async {
+                      final raw = controller.text.trim();
+                      final name = raw.isNotEmpty ? raw : "My Playlist";
                       final user = ref.read(currentUserProvider).value;
-                      ref.read(userPlaylistsProvider.notifier).addPlaylist(name, type: "playlist", userName: user?.name);
+                      final cleanName = AppTheme.sanitizeDisplayName(user?.name, fallback: "Kairo User");
+                      final container = ProviderScope.containerOf(context);
                       Navigator.pop(ctx);
+                      await container.read(userPlaylistsProvider.notifier).addPlaylist(name, type: "playlist", userName: cleanName);
+                      if (!context.mounted) return;
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(content: Text('Created playlist "$name" in Your Library!')),
                       );
-                      final userName = user?.name ?? "Kairo User";
                       Navigator.push(
                         context,
                         MaterialPageRoute(
-                          builder: (context) => PlaylistScreen(
+                          builder: (_) => PlaylistScreen(
                             title: name,
-                            subtitle: "$userName • 0 songs",
+                            subtitle: "$cleanName • 0 songs",
                             coverImage: "assets/covers/gym_hindi.jpg",
                             headerColor: const Color(0xFF1E3264),
                             initialTracks: const [],
@@ -252,7 +259,7 @@ class CreateScreen extends ConsumerWidget {
           ),
         ),
       ),
-    );
+    ).whenComplete(controller.dispose);
   }
 
   // 2. Interactive Collaborative Playlist Flow
@@ -295,7 +302,7 @@ class CreateScreen extends ConsumerWidget {
             ),
             const SizedBox(height: 20),
             const Text(
-              "Spotify Jam",
+              "Kairo Jam",
               style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold, fontFamily: 'Montserrat'),
             ),
             const SizedBox(height: 6),
@@ -333,7 +340,7 @@ class CreateScreen extends ConsumerWidget {
                   };
                 }
                 await jamService.startJam(
-                  hostName: user?.name ?? "You",
+                  hostName: AppTheme.sanitizeDisplayName(user?.name, fallback: "You"),
                   hostDeviceId: devId,
                   hostPhone: user?.phoneNumber,
                   initialTrack: initialTrack,
@@ -362,8 +369,9 @@ class CreateScreen extends ConsumerWidget {
               subtitle: const Text("Enter a 4-digit code to join a friend's Jam", style: TextStyle(color: Colors.white54, fontSize: 12)),
               trailing: const Icon(Icons.chevron_right, color: Colors.white38),
               onTap: () {
+                final container = ProviderScope.containerOf(context);
                 Navigator.pop(ctx);
-                JamSessionModal.showJoinDialog(context, ref);
+                JamSessionModal.showJoinDialog(context, null, container);
               },
             ),
             const SizedBox(height: 12),

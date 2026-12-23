@@ -12,39 +12,50 @@ class PlaybackProxyServer {
 
   HttpServer? _server;
   int _port = 0;
-  bool _isStarting = false;
+  Completer<int>? _startCompleter;
 
   final HttpClient _client = HttpClient()
     ..idleTimeout = const Duration(seconds: 45)
-    ..connectionTimeout = const Duration(seconds: 20);
+    ..connectionTimeout = const Duration(seconds: 15);
 
   PlaybackProxyServer._internal();
 
   int get port => _port;
   bool get isRunning => _server != null;
 
+  static bool _isAllowedAudioUri(Uri? uri) {
+    if (uri == null || !uri.hasScheme || (uri.scheme != 'https' && uri.scheme != 'http')) {
+      return false;
+    }
+    final host = uri.host.toLowerCase();
+    return host.endsWith('.googlevideo.com') ||
+        host.endsWith('.youtube.com') ||
+        host.endsWith('.saavncdn.com') ||
+        host.endsWith('.jiosaavn.com') ||
+        host.endsWith('.mzstatic.com') ||
+        host.endsWith('.scdn.co');
+  }
+
   /// Ensures the proxy server is running and returns its loopback port
   Future<int> ensureStarted() async {
     if (_server != null) return _port;
-    if (_isStarting) {
-      while (_isStarting) {
-        await Future.delayed(const Duration(milliseconds: 50));
-      }
-      return _port;
+    if (_startCompleter != null) {
+      return _startCompleter!.future;
     }
 
-    _isStarting = true;
+    final completer = Completer<int>();
+    _startCompleter = completer;
     try {
       _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       _port = _server!.port;
-      _server!.listen(_handleRequest, onError: (e) {
-        // Suppress raw socket errors in production
-      });
+      _server!.listen(_handleRequest, onError: (_) {});
+      completer.complete(_port);
       return _port;
     } catch (e) {
+      completer.complete(0);
       return 0;
     } finally {
-      _isStarting = false;
+      _startCompleter = null;
     }
   }
 
@@ -63,23 +74,8 @@ class PlaybackProxyServer {
     }
 
     try {
-      final targetUri = Uri.tryParse(queryUrl);
-      if (targetUri == null || !targetUri.hasScheme || (targetUri.scheme != 'https' && targetUri.scheme != 'http')) {
-        request.response.statusCode = HttpStatus.badRequest;
-        await request.response.close();
-        return;
-      }
-
-      // SSRF & Security Whitelist: Only permit trusted audio stream hosts
-      final host = targetUri.host.toLowerCase();
-      final isAllowed = host.endsWith('.googlevideo.com') ||
-          host.endsWith('.youtube.com') ||
-          host.endsWith('.saavncdn.com') ||
-          host.endsWith('.jiosaavn.com') ||
-          host.endsWith('.mzstatic.com') ||
-          host.endsWith('.scdn.co');
-
-      if (!isAllowed) {
+      var targetUri = Uri.tryParse(queryUrl);
+      if (!_isAllowedAudioUri(targetUri)) {
         request.response.statusCode = HttpStatus.forbidden;
         request.response.write("Forbidden audio stream source");
         await request.response.close();
@@ -92,26 +88,56 @@ class PlaybackProxyServer {
       final androidUa = YoutubeApiClient.android.payload["context"]?["client"]?["userAgent"] as String? ??
           "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip";
 
-      // GoogleVideo servers reject HTTP HEAD requests with HTTP 403 Forbidden.
-      // When probing with HEAD, send a GET request upstream with 'Range: bytes=0-0'
-      // to inspect headers safely without 403.
-      final clientReq = await _client.getUrl(targetUri);
-      clientReq.headers.set(HttpHeaders.userAgentHeader, androidUa);
-      clientReq.headers.set(HttpHeaders.connectionHeader, "keep-alive");
+      HttpClientResponse? upstreamResp;
+      for (int hop = 0; hop < 4; hop++) {
+        final clientReq = await _client.getUrl(targetUri!).timeout(const Duration(seconds: 12));
+        clientReq.followRedirects = false;
+        clientReq.headers.set(HttpHeaders.userAgentHeader, androidUa);
+        clientReq.headers.set(HttpHeaders.connectionHeader, "keep-alive");
 
-      if (isHead) {
-        clientReq.headers.set(HttpHeaders.rangeHeader, "bytes=0-0");
-      } else {
-        final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
-        if (rangeHeader != null) {
-          clientReq.headers.set(HttpHeaders.rangeHeader, rangeHeader);
+        if (isHead) {
+          clientReq.headers.set(HttpHeaders.rangeHeader, "bytes=0-0");
+        } else {
+          final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
+          if (rangeHeader != null) {
+            clientReq.headers.set(HttpHeaders.rangeHeader, rangeHeader);
+          }
         }
+
+        final resp = await clientReq.close().timeout(const Duration(seconds: 15));
+        if (resp.statusCode >= 300 && resp.statusCode < 400) {
+          final loc = resp.headers.value(HttpHeaders.locationHeader);
+          await resp.drain();
+          if (loc == null) {
+            upstreamResp = resp;
+            break;
+          }
+          final nextUri = targetUri.resolve(loc);
+          if (!_isAllowedAudioUri(nextUri)) {
+            request.response.statusCode = HttpStatus.forbidden;
+            await request.response.close();
+            return;
+          }
+          targetUri = nextUri;
+          continue;
+        }
+        upstreamResp = resp;
+        break;
       }
 
-      final upstreamResp = await clientReq.close();
+      if (upstreamResp == null) {
+        request.response.statusCode = HttpStatus.badGateway;
+        await request.response.close();
+        return;
+      }
 
       if (isHead) {
-        // Reply to ExoPlayer's HEAD request with 200 OK and content metadata
+        if (upstreamResp.statusCode >= 400) {
+          request.response.statusCode = upstreamResp.statusCode;
+          await upstreamResp.drain();
+          await request.response.close();
+          return;
+        }
         request.response.statusCode = HttpStatus.ok;
         request.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
         request.response.headers.set(

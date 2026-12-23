@@ -62,12 +62,12 @@ class SaavnAudioService {
       try {
         final queryEncoded = Uri.encodeComponent(q);
         final url = 'https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&cc=in&includeMetaTags=1&q=$queryEncoded';
-        final req = await _client.getUrl(Uri.parse(url));
+        final req = await _client.getUrl(Uri.parse(url)).timeout(const Duration(seconds: 3));
         final resp = await req.close().timeout(const Duration(seconds: 3));
 
         if (resp.statusCode != 200) continue;
 
-        final body = await resp.transform(utf8.decoder).join();
+        final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 3));
         final json = jsonDecode(body);
         final results = json['results'] as List<dynamic>?;
         if (results == null || results.isEmpty) continue;

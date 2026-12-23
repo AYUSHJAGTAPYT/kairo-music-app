@@ -5,6 +5,7 @@ import 'package:legit_spotify_app/providers.dart';
 import 'package:legit_spotify_app/providers/user_session_provider.dart';
 import 'package:legit_spotify_app/services/audio_player_service.dart';
 import 'package:legit_spotify_app/services/user_session_service.dart';
+import 'kairo_ui.dart';
 
 /// Pixel-perfect replica of modern Spotify's "Add to playlist" / Liked Songs modal
 class AddToPlaylistModal extends ConsumerStatefulWidget {
@@ -38,20 +39,24 @@ class _AddToPlaylistModalState extends ConsumerState<AddToPlaylistModal> {
 
     final userPlaylists = _sessionService.getUserPlaylists();
 
-    return Container(
-      decoration: const BoxDecoration(
-        color: Color(0xFF1E1E1E),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.80,
       ),
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-      ),
-      child: SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+      child: Container(
+        decoration: const BoxDecoration(
+          color: Color(0xFF1E1E1E),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        ),
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
             // Centered Drag Handle
             Center(
               child: Container(
@@ -139,32 +144,24 @@ class _AddToPlaylistModalState extends ConsumerState<AddToPlaylistModal> {
               Flexible(
                 child: ListView.builder(
                   shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
+                  physics: const BouncingScrollPhysics(),
                   itemCount: userPlaylists.length,
                   itemBuilder: (context, index) {
                     final p = userPlaylists[index];
                     final pTitle = p['title'] as String? ?? 'Untitled Playlist';
-                    final inThisPlaylist = _sessionService.isTrackInPlaylist(pTitle, widget.track.title);
+                    final inThisPlaylist = _sessionService.isTrackInPlaylist(
+                      pTitle,
+                      widget.track.title,
+                      trackArtist: widget.track.artist,
+                    );
                     final rawTracks = p['tracks'] as List<dynamic>? ?? [];
 
                     return _buildPlaylistTile(
-                      leading: Container(
+                      leading: KairoArtworkImage(
+                        networkUrl: p['image'] as String?,
                         width: 48,
                         height: 48,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(4),
-                          color: const Color(0xFF282828),
-                        ),
-                        child: (p['image'] != null && (p['image'] as String).startsWith('http'))
-                            ? ClipRRect(
-                                borderRadius: BorderRadius.circular(4),
-                                child: Image.network(
-                                  p['image'] as String,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (context, error, stackTrace) => const Icon(Icons.music_note, color: Colors.white38),
-                                ),
-                              )
-                            : const Icon(Icons.music_note, color: Colors.white38, size: 24),
+                        borderRadius: BorderRadius.circular(4),
                       ),
                       title: pTitle,
                       subtitle: "${rawTracks.length} ${rawTracks.length == 1 ? 'song' : 'songs'}",
@@ -182,7 +179,7 @@ class _AddToPlaylistModalState extends ConsumerState<AddToPlaylistModal> {
                           previewUrl: widget.track.previewUrl,
                         );
                         ref.invalidate(currentUserProvider);
-                        setState(() {});
+                        if (mounted) setState(() {});
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).hideCurrentSnackBar();
                           ScaffoldMessenger.of(context).showSnackBar(
@@ -205,6 +202,7 @@ class _AddToPlaylistModalState extends ConsumerState<AddToPlaylistModal> {
           ],
         ),
       ),
+    ),
     );
   }
 
@@ -296,7 +294,7 @@ class _AddToPlaylistModalState extends ConsumerState<AddToPlaylistModal> {
   void _showCreatePlaylistDialog(BuildContext parentContext) {
     final textController = TextEditingController();
 
-    showDialog(
+    showDialog<void>(
       context: parentContext,
       builder: (dialogContext) {
         return AlertDialog(
@@ -343,7 +341,10 @@ class _AddToPlaylistModalState extends ConsumerState<AddToPlaylistModal> {
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
               ),
               onPressed: () async {
-                final name = textController.text.trim();
+                final rawName = textController.text.trim();
+                final name = rawName.isEmpty
+                    ? "My playlist #${_sessionService.getUserPlaylists().length + 1}"
+                    : rawName;
                 Navigator.pop(dialogContext);
 
                 final created = await _sessionService.createPlaylistWithTrack(
@@ -358,7 +359,7 @@ class _AddToPlaylistModalState extends ConsumerState<AddToPlaylistModal> {
                 );
 
                 ref.invalidate(currentUserProvider);
-                setState(() {});
+                if (mounted) setState(() {});
 
                 if (parentContext.mounted) {
                   ScaffoldMessenger.of(parentContext).hideCurrentSnackBar();
@@ -382,6 +383,6 @@ class _AddToPlaylistModalState extends ConsumerState<AddToPlaylistModal> {
           ],
         );
       },
-    );
+    ).whenComplete(textController.dispose);
   }
 }

@@ -159,15 +159,16 @@ class LyricsService {
       }
 
       final uri = Uri.https('lrclib.net', '/api/get', queryParams);
-      final req = await _client.getUrl(uri);
-      req.headers.set('User-Agent', 'KairoApp/1.1.14 (Android; Mobile)');
+      final req = await _client.getUrl(uri).timeout(const Duration(seconds: 3));
+      req.headers.set('User-Agent', 'KairoApp/1.1.19 (Android; Mobile)');
       final resp = await req.close().timeout(const Duration(seconds: 4));
 
       if (resp.statusCode == 200) {
-        final body = await resp.transform(utf8.decoder).join();
+        final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 4));
         final json = jsonDecode(body) as Map<String, dynamic>;
         final lyrics = _parseJsonResponse(json, title, artist, duration);
         if (lyrics != null && lyrics.isNotEmpty) {
+          if (_memoryCache.length > 80) _memoryCache.remove(_memoryCache.keys.first);
           _memoryCache[cacheKey] = lyrics;
           return lyrics;
         }
@@ -176,7 +177,7 @@ class LyricsService {
       debugPrint("LyricsService: LRCLIB direct get error: $e");
     }
 
-    // Strategy 2: LRCLIB Search Query with clean Title & Artist
+    // Strategy 2: LRCLIB Search Query with clean Title & Artist (stop immediately on network/socket error)
     try {
       final searchQueries = <String>[
         "$effectiveTitle $effectiveArtist",
@@ -187,12 +188,12 @@ class LyricsService {
       for (final query in searchQueries) {
         if (query.trim().isEmpty) continue;
         final uri = Uri.https('lrclib.net', '/api/search', {'q': query});
-        final req = await _client.getUrl(uri);
-        req.headers.set('User-Agent', 'KairoApp/1.1.14 (Android; Mobile)');
+        final req = await _client.getUrl(uri).timeout(const Duration(seconds: 3));
+        req.headers.set('User-Agent', 'KairoApp/1.1.19 (Android; Mobile)');
         final resp = await req.close().timeout(const Duration(seconds: 4));
 
         if (resp.statusCode == 200) {
-          final body = await resp.transform(utf8.decoder).join();
+          final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 4));
           final list = jsonDecode(body) as List<dynamic>;
 
           // Look for best candidate with syncedLyrics first
@@ -212,6 +213,7 @@ class LyricsService {
           if (bestCandidate != null) {
             final lyrics = _parseJsonResponse(bestCandidate, title, artist, duration);
             if (lyrics != null && lyrics.isNotEmpty) {
+              if (_memoryCache.length > 80) _memoryCache.remove(_memoryCache.keys.first);
               _memoryCache[cacheKey] = lyrics;
               return lyrics;
             }
@@ -225,6 +227,7 @@ class LyricsService {
     // High-accuracy embedded fallback for top chart tracks when network or LRCLIB drops
     final fallback = _getFallbackLyrics(title, artist);
     if (fallback != null) {
+      if (_memoryCache.length > 80) _memoryCache.remove(_memoryCache.keys.first);
       _memoryCache[cacheKey] = fallback;
       return fallback;
     }

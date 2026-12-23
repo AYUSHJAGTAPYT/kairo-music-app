@@ -13,6 +13,7 @@ import 'services/user_session_service.dart';
 import 'services/app_security_service.dart';
 import 'services/subscription_service.dart';
 import 'services/download_manager_service.dart';
+import 'services/jam_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -44,6 +45,9 @@ void main() async {
 
   // Initialize offline download manager and restore manifest
   await DownloadManagerService.instance.init();
+
+  // Restore any active multi-device Jam session
+  await JamService.instance.init();
 
   runApp(
     const ProviderScope(

@@ -49,8 +49,7 @@ class UserAccount {
   }
 
   String get displayPhoneNumber {
-    if (phoneNumber.isNotEmpty) return phoneNumber;
-    return "+91 81491 43378";
+    return phoneNumber.trim();
   }
 
   /// Computes salted cryptographic SHA-256 hash
@@ -147,7 +146,9 @@ class UserAccount {
       hash = hashPassword(map['password'] as String, salt);
     }
 
-    final rawPlaylists = List<Map<String, dynamic>>.from(map['playlists'] ?? []);
+    final rawPlaylists = (map['playlists'] is List)
+        ? (map['playlists'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : <Map<String, dynamic>>[];
     final sanitizedPlaylists = rawPlaylists.map((pl) {
       final item = Map<String, dynamic>.from(pl);
       var sub = (item['subtitle'] as String? ?? '');
@@ -184,15 +185,15 @@ class UserAccount {
       passwordHash: hash,
       passwordSalt: salt,
       gender: map['gender'] as String? ?? 'Prefer not to say',
-      avatarColorValue: map['avatarColorValue'] as int? ?? 0xFFA855F7,
+      avatarColorValue: (map['avatarColorValue'] as num?)?.toInt() ?? 0xFFA855F7,
       avatarInitial: calculatedInitial,
-      favoriteArtists: List<String>.from(map['favoriteArtists'] ?? []),
-      favoritePodcasts: List<String>.from(map['favoritePodcasts'] ?? []),
+      favoriteArtists: (map['favoriteArtists'] is List) ? (map['favoriteArtists'] as List).map((e) => e.toString()).toList() : const [],
+      favoritePodcasts: (map['favoritePodcasts'] is List) ? (map['favoritePodcasts'] as List).map((e) => e.toString()).toList() : const [],
       playlists: sanitizedPlaylists,
-      likedSongTitles: List<String>.from(map['likedSongTitles'] ?? []),
+      likedSongTitles: (map['likedSongTitles'] is List) ? (map['likedSongTitles'] as List).map((e) => e.toString()).toList() : const [],
       likedTracks: parsedLiked,
-      followersCount: map['followersCount'] as int? ?? 0,
-      followingCount: map['followingCount'] as int? ?? 0,
+      followersCount: (map['followersCount'] as num?)?.toInt() ?? 0,
+      followingCount: (map['followingCount'] as num?)?.toInt() ?? 0,
     );
   }
 

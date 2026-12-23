@@ -1,23 +1,29 @@
+import 'dart:async';
 import 'dart:math';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../theme.dart';
 import '../providers.dart';
 import '../providers/user_session_provider.dart';
+import '../services/download_manager_service.dart';
 import '../services/jam_service.dart';
 import '../services/search_service.dart';
+import '../services/subscription_service.dart';
 import '../screens/playlist_screen.dart';
 
 class BlendCreateModal extends ConsumerStatefulWidget {
-  const BlendCreateModal({super.key});
+  final BuildContext? hostContext;
+
+  const BlendCreateModal({super.key, this.hostContext});
 
   static Future<void> show(BuildContext context) {
     return showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => const BlendCreateModal(),
+      builder: (_) => BlendCreateModal(hostContext: context),
     );
   }
 
@@ -27,6 +33,7 @@ class BlendCreateModal extends ConsumerStatefulWidget {
 
 class _BlendCreateModalState extends ConsumerState<BlendCreateModal> {
   final TextEditingController _friendSearchCtrl = TextEditingController();
+  Timer? _searchDebounce;
   List<Map<String, dynamic>> _userSearchResults = [];
   bool _isSearching = false;
   bool _isGenerating = false;
@@ -43,11 +50,13 @@ class _BlendCreateModalState extends ConsumerState<BlendCreateModal> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _friendSearchCtrl.dispose();
     super.dispose();
   }
 
-  void _searchFriends(String query) async {
+  void _searchFriends(String query) {
+    _searchDebounce?.cancel();
     final clean = query.trim();
     if (clean.isEmpty) {
       setState(() {
@@ -57,13 +66,15 @@ class _BlendCreateModalState extends ConsumerState<BlendCreateModal> {
       return;
     }
     setState(() => _isSearching = true);
-    final results = await JamService.instance.searchRegisteredUsers(clean);
-    if (mounted) {
-      setState(() {
-        _userSearchResults = results;
-        _isSearching = false;
-      });
-    }
+    _searchDebounce = Timer(const Duration(milliseconds: 300), () async {
+      final results = await JamService.instance.searchRegisteredUsers(clean);
+      if (mounted) {
+        setState(() {
+          _userSearchResults = results;
+          _isSearching = false;
+        });
+      }
+    });
   }
 
   Future<void> _createRealBlend() async {
@@ -74,17 +85,22 @@ class _BlendCreateModalState extends ConsumerState<BlendCreateModal> {
       return;
     }
 
+    final parentCtx = (widget.hostContext != null && widget.hostContext!.mounted)
+        ? widget.hostContext!
+        : Navigator.of(context, rootNavigator: true).context;
+    final container = ProviderScope.containerOf(parentCtx);
+
     setState(() => _isGenerating = true);
 
     final user = ref.read(currentUserProvider).value;
-    final userName = user?.name ?? "You";
+    final userName = AppTheme.sanitizeDisplayName(user?.name, fallback: "You");
     final myArtists = user?.favoriteArtists ?? [];
 
     String blendTargetName;
     List<String> targetArtists = [];
 
     if (_selectedFriend != null) {
-      blendTargetName = _selectedFriend!['name'] as String? ?? 'Friend';
+      blendTargetName = AppTheme.sanitizeDisplayName(_selectedFriend!['name'] as String?, fallback: 'Friend');
       final friendFavs = _selectedFriend!['favorite_artists'];
       if (friendFavs is List) {
         targetArtists = friendFavs.map((e) => e.toString()).toList();
@@ -98,58 +114,92 @@ class _BlendCreateModalState extends ConsumerState<BlendCreateModal> {
     }
 
     final blendTitle = "$userName + $blendTargetName Blend";
-
-    // Combine artists from both tastes
     final combinedArtists = <String>{...myArtists, ...targetArtists}.toList();
     if (combinedArtists.isEmpty) {
       combinedArtists.addAll(["Arijit Singh", "The Weeknd", "Shubh", "Karan Aujla"]);
     }
 
-    // Fetch real tracks via SearchEngineService for each artist
     final List<Map<String, dynamic>> realTracks = [];
     final searchService = SearchEngineService();
 
-    try {
-      for (final artist in combinedArtists.take(4)) {
-        final res = await searchService.search(artist);
-        for (final t in res.tracks.take(3)) {
-          if (!realTracks.any((existing) => existing['title'] == t.title)) {
-            realTracks.add({
-              "id": "blend-${DateTime.now().millisecondsSinceEpoch}-${realTracks.length}",
-              "title": t.title,
-              "artist": t.artist,
-              "addedBy": targetArtists.contains(artist) ? blendTargetName : userName,
-              "artworkUrl": t.artworkUrl,
-              "durationSeconds": t.duration.inSeconds > 0 ? t.duration.inSeconds : 210,
-              "fullStreamUrl": t.fullStreamUrl ?? t.previewUrl,
-            });
+    if (!SubscriptionService.instance.isOffline) {
+      try {
+        final targetSlice = combinedArtists.take(4).toList();
+        final futures = targetSlice.map((artist) async {
+          try {
+            return await searchService.search(artist);
+          } catch (_) {
+            return const SearchResults();
+          }
+        }).toList();
+        final responses = await Future.wait(futures);
+        for (int i = 0; i < responses.length; i++) {
+          final artist = targetSlice[i];
+          for (final t in responses[i].tracks.take(3)) {
+            if (!realTracks.any((existing) => existing['title'] == t.title)) {
+              realTracks.add({
+                "id": "blend-${DateTime.now().millisecondsSinceEpoch}-${realTracks.length}",
+                "title": t.title,
+                "artist": t.artist,
+                "addedBy": targetArtists.contains(artist) ? blendTargetName : userName,
+                "artworkUrl": t.artworkUrl,
+                "durationSeconds": t.duration.inSeconds > 0 ? t.duration.inSeconds : 210,
+                "fullStreamUrl": t.fullStreamUrl ?? t.previewUrl,
+              });
+            }
           }
         }
-      }
-    } catch (_) {}
-
-    // Fallback safety if offline
-    if (realTracks.isEmpty) {
-      realTracks.add({
-        "id": "blend-default-1",
-        "title": "Starboy",
-        "artist": "The Weeknd, Daft Punk",
-        "addedBy": userName,
-        "artworkUrl": "https://c.saavncdn.com/artists/The_Weeknd_002_20241003071400_500x500.jpg",
-        "durationSeconds": 230,
-      });
+      } catch (_) {}
     }
 
-    // Persist real Blend playlist to user library
-    ref.read(userPlaylistsProvider.notifier).addPlaylist(
+    // Fallback when offline: pull real downloaded or liked tracks (no fake hardcoded tracks)
+    if (realTracks.isEmpty) {
+      for (final dl in DownloadManagerService.instance.currentState.completedDownloads.values.take(6)) {
+        realTracks.add({
+          "id": dl.id,
+          "title": dl.title,
+          "artist": dl.artist,
+          "addedBy": userName,
+          "artworkUrl": dl.artworkUrl,
+          "durationSeconds": dl.duration.inSeconds > 0 ? dl.duration.inSeconds : 210,
+          "fullStreamUrl": dl.localFilePath,
+        });
+      }
+      if (realTracks.isEmpty && user != null) {
+        for (final liked in user.likedTracks.take(6)) {
+          realTracks.add({
+            "id": liked['id'] ?? "blend-liked-${realTracks.length}",
+            "title": liked['title'] ?? '',
+            "artist": liked['artist'] ?? '',
+            "addedBy": userName,
+            "artworkUrl": liked['artworkUrl'] ?? '',
+            "durationSeconds": (liked['durationSeconds'] as num?)?.toInt() ?? 210,
+            "fullStreamUrl": liked['fullStreamUrl'] ?? liked['previewUrl'],
+          });
+        }
+      }
+    }
+
+    if (realTracks.isEmpty) {
+      if (mounted) {
+        setState(() => _isGenerating = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Connect to the internet or download tracks first to create a Blend."),
+          ),
+        );
+      }
+      return;
+    }
+
+    // Persist real Blend playlist to user library cleanly
+    await container.read(userPlaylistsProvider.notifier).addPlaylist(
       blendTitle,
       type: "blend",
       image: "assets/covers/gym_hindi.jpg",
       userName: userName,
     );
-
-    // Save actual tracks
-    await ref.read(currentUserProvider.notifier).savePlaylistTracks(blendTitle, realTracks);
+    await container.read(currentUserProvider.notifier).savePlaylistTracks(blendTitle, realTracks);
 
     // Calculate real match score
     int matchScore = 85;
@@ -164,13 +214,15 @@ class _BlendCreateModalState extends ConsumerState<BlendCreateModal> {
     setState(() => _isGenerating = false);
     Navigator.pop(context);
 
-    // Show celebration dialog
-    _showTasteMatchCelebration(context, userName, blendTargetName, matchScore, blendTitle);
+    // Show celebration dialog using live caller context
+    if (parentCtx.mounted) {
+      _showTasteMatchCelebration(parentCtx, userName, blendTargetName, matchScore, blendTitle);
+    }
   }
 
-  void _showTasteMatchCelebration(BuildContext context, String user1, String user2, int matchScore, String blendTitle) {
+  void _showTasteMatchCelebration(BuildContext parentCtx, String user1, String user2, int matchScore, String blendTitle) {
     showDialog(
-      context: context,
+      context: parentCtx,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1E1E1E),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -196,10 +248,10 @@ class _BlendCreateModalState extends ConsumerState<BlendCreateModal> {
               style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold, fontFamily: 'Montserrat'),
             ),
             const SizedBox(height: 8),
-            Text(
+            const Text(
               "Your music tastes have been blended into a real shared playlist, with top tracks you both love.",
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.35),
+              style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.35),
             ),
             const SizedBox(height: 24),
             SizedBox(
@@ -214,17 +266,19 @@ class _BlendCreateModalState extends ConsumerState<BlendCreateModal> {
                 ),
                 onPressed: () {
                   Navigator.pop(ctx);
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => PlaylistScreen(
-                        title: blendTitle,
-                        subtitle: "Blend • $matchScore% Match • $user1 + $user2",
-                        coverImage: "assets/covers/gym_hindi.jpg",
-                        headerColor: const Color(0xFF7B1FA2),
+                  if (parentCtx.mounted) {
+                    Navigator.push(
+                      parentCtx,
+                      MaterialPageRoute(
+                        builder: (_) => PlaylistScreen(
+                          title: blendTitle,
+                          subtitle: "Blend • $matchScore% Match • $user1 + $user2",
+                          coverImage: "assets/covers/gym_hindi.jpg",
+                          headerColor: const Color(0xFF7B1FA2),
+                        ),
                       ),
-                    ),
-                  );
+                    );
+                  }
                 },
                 child: const Text("OPEN BLEND PLAYLIST", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
               ),
@@ -404,7 +458,7 @@ class _BlendCreateModalState extends ConsumerState<BlendCreateModal> {
                             dense: true,
                             leading: CircleAvatar(
                               backgroundColor: Color(u['avatar_color'] as int? ?? 0xFF1ED760),
-                              child: Text(name.characters.first.toUpperCase(), style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
+                              child: Text(AppTheme.safeInitial(name), style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
                             ),
                             title: Text(name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
                             subtitle: phone.isNotEmpty ? Text(phone, style: const TextStyle(color: Colors.white54, fontSize: 11)) : null,

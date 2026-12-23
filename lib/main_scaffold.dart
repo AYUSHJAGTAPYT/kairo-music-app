@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'screens/home_screen.dart';
 import 'screens/search_screen.dart';
@@ -10,6 +11,7 @@ import 'screens/create_screen.dart';
 import 'screens/full_screen_update_screen.dart';
 import 'widgets/mini_player.dart';
 import 'widgets/floating_download_bar.dart';
+import 'widgets/kairo_ui.dart';
 import 'theme.dart';
 import 'providers/language_provider.dart';
 import 'services/app_update_service.dart';
@@ -25,7 +27,7 @@ class _MainScaffoldState extends ConsumerState<MainScaffold> {
   int _currentIndex = 0;
   Timer? _updatePollTimer;
   bool _isUpdatePresented = false;
-  static bool _sessionDismissed = false;
+  bool _sessionDismissed = false;
 
   final List<Widget> _screens = const [
     HomeScreen(),
@@ -38,6 +40,12 @@ class _MainScaffoldState extends ConsumerState<MainScaffold> {
   @override
   void initState() {
     super.initState();
+    KairoNavActions.switchTab = (index) {
+      if (mounted && index >= 0 && index < _screens.length) {
+        setState(() => _currentIndex = index);
+      }
+    };
+
     // Fast initial check 1.5 seconds after launch
     Future.delayed(const Duration(milliseconds: 1500), () {
       if (mounted) {
@@ -55,6 +63,9 @@ class _MainScaffoldState extends ConsumerState<MainScaffold> {
 
   @override
   void dispose() {
+    if (KairoNavActions.switchTab != null) {
+      KairoNavActions.switchTab = null;
+    }
     _updatePollTimer?.cancel();
     super.dispose();
   }
@@ -67,14 +78,15 @@ class _MainScaffoldState extends ConsumerState<MainScaffold> {
           return;
         }
         _isUpdatePresented = true;
-        // Full-Screen Update Screen
         await Navigator.of(context).push(
           MaterialPageRoute(
             fullscreenDialog: true,
             builder: (_) => FullScreenUpdateScreen(updateInfo: info),
           ),
         );
-        _sessionDismissed = true;
+        if (!info.forceUpdate) {
+          _sessionDismissed = true;
+        }
         _isUpdatePresented = false;
       }
     } catch (_) {}
@@ -88,13 +100,13 @@ class _MainScaffoldState extends ConsumerState<MainScaffold> {
       backgroundColor: AppTheme.background,
       body: Stack(
         children: [
-          // Screen Stack for all 5 Tabs
+          // Screen Stack for all 5 Tabs (preserves scroll & search state smoothly)
           IndexedStack(
             index: _currentIndex,
             children: _screens,
           ),
 
-          // Persistent Floating Mini-Player and 5-Tab Navigation Bar matching Real Spotify App
+          // Persistent Floating Mini-Player and 5-Tab Navigation Bar
           Positioned(
             left: 0,
             right: 0,
@@ -109,9 +121,9 @@ class _MainScaffoldState extends ConsumerState<MainScaffold> {
                     filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
                     child: Container(
                       decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.94),
+                        color: Colors.black.withValues(alpha: 0.86),
                         border: const Border(
-                          top: BorderSide(color: Colors.white10, width: 0.4),
+                          top: BorderSide(color: Colors.white10, width: 0.5),
                         ),
                       ),
                       child: SafeArea(
@@ -119,9 +131,14 @@ class _MainScaffoldState extends ConsumerState<MainScaffold> {
                         child: BottomNavigationBar(
                           currentIndex: _currentIndex,
                           onTap: (index) {
-                            setState(() {
-                              _currentIndex = index;
-                            });
+                            HapticFeedback.selectionClick();
+                            if (index == _currentIndex) {
+                              KairoNavActions.triggerTabReselect(index);
+                            } else {
+                              setState(() {
+                                _currentIndex = index;
+                              });
+                            }
                           },
                           backgroundColor: Colors.transparent,
                           elevation: 0,
@@ -129,7 +146,7 @@ class _MainScaffoldState extends ConsumerState<MainScaffold> {
                           unselectedItemColor: AppTheme.textSecondary,
                           selectedFontSize: 10,
                           unselectedFontSize: 10,
-                          selectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600),
+                          selectedLabelStyle: const TextStyle(fontWeight: FontWeight.w700),
                           unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500),
                           type: BottomNavigationBarType.fixed,
                           items: [
@@ -149,8 +166,8 @@ class _MainScaffoldState extends ConsumerState<MainScaffold> {
                               label: strings.navLibrary,
                             ),
                             BottomNavigationBarItem(
-                              icon: const Icon(Icons.bubble_chart_outlined, size: 24),
-                              activeIcon: const Icon(Icons.bubble_chart, size: 24),
+                              icon: const Icon(Icons.workspace_premium_outlined, size: 24),
+                              activeIcon: const Icon(Icons.workspace_premium, size: 24),
                               label: strings.navPremium,
                             ),
                             BottomNavigationBarItem(

@@ -1,14 +1,19 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers.dart';
 import '../providers/user_session_provider.dart';
 import '../services/audio_device_service.dart';
 import '../services/jam_service.dart';
 import '../services/subscription_service.dart';
+import '../theme.dart';
+import 'audio_visualizer.dart';
 import 'jam_session_modal.dart';
 
 class ListeningOnModal extends ConsumerWidget {
-  const ListeningOnModal({super.key});
+  final BuildContext? hostContext;
+
+  const ListeningOnModal({super.key, this.hostContext});
 
   static Future<void> show(BuildContext context) {
     // Refresh device info when opening modal
@@ -18,21 +23,19 @@ class ListeningOnModal extends ConsumerWidget {
       isScrollControlled: true,
       useRootNavigator: true,
       backgroundColor: Colors.transparent,
-      builder: (context) => const ListeningOnModal(),
+      builder: (_) => ListeningOnModal(hostContext: context),
     );
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final activeDevice = ref.watch(connectedDeviceProvider);
+    final isPlaying = ref.watch(isPlayingProvider);
     final volume = ref.watch(audioVolumeProvider);
     final userAsync = ref.watch(currentUserProvider);
     final user = userAsync.value;
-    final rawName = user?.name ?? 'Kairo User';
-    final cleanName = rawName.toLowerCase().contains('spotify') ? 'Kairo User' : rawName;
-    final initial = (user?.avatarInitial != null && user!.avatarInitial != 'S')
-        ? user.avatarInitial
-        : (cleanName.isNotEmpty && cleanName[0].toUpperCase() != 'S' ? cleanName[0].toUpperCase() : 'K');
+    final cleanName = AppTheme.sanitizeDisplayName(user?.name, fallback: 'Kairo User');
+    final initial = AppTheme.safeInitial(cleanName, existingInitial: user?.avatarInitial);
     final avatarColor = Color(user?.avatarColorValue ?? 0xFFA855F7);
 
     final hwAsync = ref.watch(audioHardwareInfoProvider);
@@ -86,18 +89,13 @@ class ListeningOnModal extends ConsumerWidget {
               padding: const EdgeInsets.symmetric(horizontal: 20.0),
               child: Row(
                 children: [
-                  // Animated / Spotify Green Audio Waveform Icon
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Container(width: 3, height: 14, color: const Color(0xFF1ED760)),
-                      const SizedBox(width: 2),
-                      Container(width: 3, height: 22, color: const Color(0xFF1ED760)),
-                      const SizedBox(width: 2),
-                      Container(width: 3, height: 18, color: const Color(0xFF1ED760)),
-                      const SizedBox(width: 2),
-                      Container(width: 3, height: 10, color: const Color(0xFF1ED760)),
-                    ],
+                  AudioVisualizer(
+                    isPlaying: isPlaying,
+                    barCount: 4,
+                    maxHeight: 22,
+                    barWidth: 3,
+                    barSpacing: 2,
+                    color: const Color(0xFF1ED760),
                   ),
                   const SizedBox(width: 16),
                   Expanded(
@@ -197,13 +195,9 @@ class ListeningOnModal extends ConsumerWidget {
                           ? const Icon(Icons.check_circle, color: Color(0xFF1ED760), size: 22)
                           : null,
                       onTap: () {
-                        ref.read(connectedDeviceProvider.notifier).selectDevice(name);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text("Switched audio output to $name"),
-                            duration: const Duration(seconds: 2),
-                          ),
-                        );
+                        HapticFeedback.selectionClick();
+                        if (isCurrent) return;
+                        AudioDeviceService.instance.openBluetoothSettings();
                       },
                     );
                   }),
@@ -328,18 +322,22 @@ class ListeningOnModal extends ConsumerWidget {
                           elevation: 0,
                         ),
                         onPressed: () async {
+                          final parentCtx = (hostContext != null && hostContext!.mounted)
+                              ? hostContext!
+                              : Navigator.of(context, rootNavigator: true).context;
+                          final container = ProviderScope.containerOf(parentCtx);
                           Navigator.pop(context);
                           final jamService = JamService.instance;
                           if (!jamService.isInJam) {
-                            final user = ref.read(currentUserProvider).value;
+                            final currentUser = container.read(currentUserProvider).value;
                             final devId = await SubscriptionService.instance.getDeviceId();
                             await jamService.startJam(
-                              hostName: user?.name ?? "You",
+                              hostName: AppTheme.sanitizeDisplayName(currentUser?.name, fallback: "You"),
                               hostDeviceId: devId,
                             );
                           }
-                          if (context.mounted) {
-                            JamSessionModal.show(context);
+                          if (parentCtx.mounted) {
+                            JamSessionModal.show(parentCtx);
                           }
                         },
                         child: const Text(
@@ -362,8 +360,12 @@ class ListeningOnModal extends ConsumerWidget {
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
                         ),
                         onPressed: () {
+                          final parentCtx = (hostContext != null && hostContext!.mounted)
+                              ? hostContext!
+                              : Navigator.of(context, rootNavigator: true).context;
+                          final container = ProviderScope.containerOf(parentCtx);
                           Navigator.pop(context);
-                          JamSessionModal.showJoinDialog(context, ref);
+                          JamSessionModal.showJoinDialog(parentCtx, null, container);
                         },
                         child: const Text(
                           "Enter Jam Code",

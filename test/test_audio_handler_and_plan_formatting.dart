@@ -18,8 +18,8 @@ void main() {
 
       expect(sub.isActive, isTrue);
       expect(sub.daysRemaining, 90);
-      expect(sub.planDisplayTitle, 'Spotify Premium (3 Months)');
-      expect(sub.formattedRemainingTime, '90 days remaining');
+      expect(sub.planDisplayTitle, 'Kairo Premium (3 Months)');
+      expect(sub.formattedRemainingTime, '90 days left');
     });
 
     test('Stacked subscription > 365 days displays Multi-Year without contradiction', () {
@@ -46,7 +46,7 @@ void main() {
         expiryDate: now.add(const Duration(days: 28)),
         planCode: '1M',
       );
-      expect(sub1m.planDisplayTitle, 'Spotify Premium (1 Month)');
+      expect(sub1m.planDisplayTitle, 'Kairo Premium (1 Month)');
 
       final sub6m = UserSubscription(
         deviceId: 'TEST-6M',
@@ -54,7 +54,7 @@ void main() {
         expiryDate: now.add(const Duration(days: 175)),
         planCode: '6M',
       );
-      expect(sub6m.planDisplayTitle, 'Spotify Premium (6 Months)');
+      expect(sub6m.planDisplayTitle, 'Kairo Premium (6 Months)');
 
       final sub1y = UserSubscription(
         deviceId: 'TEST-1Y',
@@ -62,7 +62,7 @@ void main() {
         expiryDate: now.add(const Duration(days: 350)),
         planCode: '1Y',
       );
-      expect(sub1y.planDisplayTitle, 'Spotify Premium (1 Year)');
+      expect(sub1y.planDisplayTitle, 'Kairo Premium (1 Year)');
     });
   });
 

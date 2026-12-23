@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import '../services/sleep_timer_service.dart';
 
 class SleepTimerModal extends StatefulWidget {
@@ -65,7 +66,7 @@ class _SleepTimerModalState extends State<SleepTimerModal> {
                 ),
                 IconButton(
                   padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
+                  constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                   icon: const Icon(Icons.close, color: Colors.white, size: 24),
                   onPressed: () => Navigator.pop(context),
                 ),
@@ -80,6 +81,7 @@ class _SleepTimerModalState extends State<SleepTimerModal> {
 
               return InkWell(
                 onTap: () {
+                  HapticFeedback.selectionClick();
                   _service.startTimer(opt);
                   Navigator.pop(context);
                   ScaffoldMessenger.of(context).showSnackBar(

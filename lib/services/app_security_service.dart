@@ -36,16 +36,25 @@ class SecurityStatus {
   }
 
   factory SecurityStatus.fromMap(Map<dynamic, dynamic> map) {
-    final rawViolations = map['violations'] as List<dynamic>? ?? [];
+    final rawViolations = (map['violations'] is List) ? (map['violations'] as List) : const [];
+    final violations = rawViolations.map((e) => e.toString()).toList();
+    final isRooted = map['isRooted'] == true;
+    final isEmulator = map['isEmulator'] == true;
+    final isDebugger = map['isDebugger'] == true;
+    final isTampered = map['isTampered'] == true;
+    final isHooked = map['isHooked'] == true;
+    final reportedSecure = map['isSecure'] == true;
+    final isSecure = reportedSecure && violations.isEmpty && !isRooted && !isTampered && !isHooked && !isDebugger;
+
     return SecurityStatus(
-      isSecure: map['isSecure'] as bool? ?? true,
-      isRooted: map['isRooted'] as bool? ?? false,
-      isEmulator: map['isEmulator'] as bool? ?? false,
-      isDebugger: map['isDebugger'] as bool? ?? false,
-      isTampered: map['isTampered'] as bool? ?? false,
-      isHooked: map['isHooked'] as bool? ?? false,
+      isSecure: isSecure,
+      isRooted: isRooted,
+      isEmulator: isEmulator,
+      isDebugger: isDebugger,
+      isTampered: isTampered,
+      isHooked: isHooked,
       signatureSha256: (map['signatureSha256'] ?? "").toString(),
-      violations: rawViolations.map((e) => e.toString()).toList(),
+      violations: violations,
     );
   }
 }
@@ -59,19 +68,34 @@ class AppSecurityService {
   SecurityStatus _cachedStatus = SecurityStatus.clean();
   SecurityStatus get status => _cachedStatus;
 
-  /// Runs the full production security scan
+  /// Runs the full production security scan (fail-closed in release builds on Android errors)
   Future<SecurityStatus> checkSecurity() async {
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      return _cachedStatus;
+    }
     try {
       final res = await _channel.invokeMethod<Map<dynamic, dynamic>>("checkSecurityStatus");
       if (res != null) {
         _cachedStatus = SecurityStatus.fromMap(res);
         if (!_cachedStatus.isSecure) {
-          debugPrint("[AppSecurityService] Security Alert: ${_cachedStatus.violations}");
+          debugPrint("[AppSecurityService] Security Alert detected");
         }
         return _cachedStatus;
       }
-    } catch (e) {
-      debugPrint("[AppSecurityService] Failed to query security status: $e");
+    } catch (_) {
+      debugPrint("[AppSecurityService] Security verification error");
+    }
+    if (!kDebugMode) {
+      _cachedStatus = const SecurityStatus(
+        isSecure: false,
+        isRooted: false,
+        isEmulator: false,
+        isDebugger: false,
+        isTampered: true,
+        isHooked: false,
+        signatureSha256: "",
+        violations: ['SECURITY_VERIFICATION_UNAVAILABLE'],
+      );
     }
     return _cachedStatus;
   }

@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import '../services/download_manager_service.dart';
 
 class DownloadQueueModal extends StatelessWidget {
@@ -22,6 +23,7 @@ class DownloadQueueModal extends StatelessWidget {
         final state = snapshot.data ?? DownloadManagerService.instance.currentState;
         final current = state.currentTrack;
         final activeList = state.activeDownloads.values.toList();
+        final failedList = state.failedDownloads.values.toList();
         final completedList = state.completedDownloads.values.toList();
 
         return Container(
@@ -188,7 +190,11 @@ class DownloadQueueModal extends StatelessWidget {
                                   const SizedBox(height: 2),
                                   Text(
                                     '${current.artist} • ${(current.progress * 100).toInt()}% (${DownloadManagerService.formatBytes(current.receivedBytes)} / ${DownloadManagerService.formatBytes(current.totalBytes)})',
-                                    style: const TextStyle(color: Colors.white60, fontSize: 12),
+                                    style: const TextStyle(
+                                      color: Colors.white60,
+                                      fontSize: 12,
+                                      fontFeatures: [FontFeature.tabularFigures()],
+                                    ),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                   ),
@@ -242,6 +248,57 @@ class DownloadQueueModal extends StatelessWidget {
                       }),
                     ],
 
+                    // Failed Downloads Section (Retry Support)
+                    if (failedList.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                        child: Text(
+                          'FAILED (${failedList.length})',
+                          style: const TextStyle(
+                            color: Colors.redAccent,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 1.0,
+                          ),
+                        ),
+                      ),
+                      ...failedList.map((track) {
+                        return ListTile(
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
+                          leading: const Icon(Icons.error_outline_rounded, color: Colors.redAccent, size: 20),
+                          title: Text(
+                            track.title,
+                            style: const TextStyle(color: Colors.white, fontSize: 14),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            track.error ?? track.artist,
+                            style: const TextStyle(color: Colors.white54, fontSize: 12),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: IconButton(
+                            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                            tooltip: 'Retry download',
+                            icon: const Icon(Icons.refresh_rounded, color: Color(0xFF1ED760), size: 20),
+                            onPressed: () {
+                              HapticFeedback.selectionClick();
+                              DownloadManagerService.instance.downloadTrack(
+                                title: track.title,
+                                artist: track.artist,
+                                album: track.album,
+                                artworkUrl: track.artworkUrl,
+                                duration: track.duration.inSeconds > 0 ? track.duration : const Duration(seconds: 180),
+                                directStreamUrl: track.directStreamUrl,
+                              );
+                            },
+                          ),
+                        );
+                      }),
+                    ],
+
                     // Completed Downloads Section
                     if (completedList.isNotEmpty) ...[
                       const SizedBox(height: 12),
@@ -256,6 +313,7 @@ class DownloadQueueModal extends StatelessWidget {
                                 fontSize: 11,
                                 fontWeight: FontWeight.bold,
                                 letterSpacing: 1.0,
+                                fontFeatures: [FontFeature.tabularFigures()],
                               ),
                             ),
                           ),
@@ -273,11 +331,16 @@ class DownloadQueueModal extends StatelessWidget {
                           ),
                           subtitle: Text(
                             '${track.artist} • ${DownloadManagerService.formatBytes(track.totalBytes)}',
-                            style: const TextStyle(color: Colors.white54, fontSize: 12),
+                            style: const TextStyle(
+                              color: Colors.white54,
+                              fontSize: 12,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                            ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
                           trailing: IconButton(
+                            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                             icon: const Icon(Icons.delete_outline_rounded, color: Colors.white38, size: 18),
                             onPressed: () => DownloadManagerService.instance.deleteDownload(track.title, track.artist),
                           ),
@@ -285,7 +348,7 @@ class DownloadQueueModal extends StatelessWidget {
                       }),
                     ],
 
-                    if (!state.isDownloading && completedList.isEmpty)
+                    if (!state.isDownloading && completedList.isEmpty && failedList.isEmpty)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 40),
                         child: Center(

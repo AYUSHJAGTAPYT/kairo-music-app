@@ -145,23 +145,24 @@ class MainActivity : AudioServiceActivity() {
                         if (filePath.isNullOrEmpty()) {
                             result.error("INVALID_PATH", "filePath is null or empty", null)
                         } else {
-                            val file = java.io.File(filePath)
-                            if (!file.exists()) {
-                                result.error("FILE_NOT_FOUND", "APK file does not exist at $filePath", null)
-                            } else {
-                                // Android 8.0+ Unknown App Sources Permission check
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    if (!packageManager.canRequestPackageInstalls()) {
-                                        try {
-                                            val permissionIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                                                data = android.net.Uri.parse("package:${applicationContext.packageName}")
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            }
-                                            startActivity(permissionIntent)
-                                        } catch (_: Exception) {}
+                            val file = java.io.File(filePath).canonicalFile
+                            val cacheCanon = applicationContext.cacheDir.canonicalPath
+                            val filesCanon = applicationContext.filesDir.canonicalPath
+                            val insideAppStorage = file.path.startsWith(cacheCanon) || file.path.startsWith(filesCanon)
+                            if (!insideAppStorage || !file.exists()) {
+                                result.error("FILE_NOT_FOUND", "APK file is invalid or missing", null)
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                !packageManager.canRequestPackageInstalls()
+                            ) {
+                                try {
+                                    val permissionIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                                        data = android.net.Uri.parse("package:${applicationContext.packageName}")
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     }
-                                }
-
+                                    startActivity(permissionIntent)
+                                } catch (_: Exception) {}
+                                result.success(false)
+                            } else {
                                 val intent = Intent(Intent.ACTION_VIEW)
                                 val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                                     androidx.core.content.FileProvider.getUriForFile(
@@ -174,11 +175,9 @@ class MainActivity : AudioServiceActivity() {
                                 }
                                 intent.setDataAndType(uri, "application/vnd.android.package-archive")
                                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
-                                // Explicitly grant URI permission to resolving package installer handlers
                                 try {
                                     val resolveInfos = packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
                                     for (resolveInfo in resolveInfos) {
@@ -195,40 +194,42 @@ class MainActivity : AudioServiceActivity() {
                     }
                 }
                 "checkSecurityStatus" -> {
-                    try {
-                        val violations = mutableListOf<String>()
+                    Thread {
+                        try {
+                            val violations = mutableListOf<String>()
 
-                        val isRooted = checkRootStatus()
-                        if (isRooted) violations.add("DEVICE_ROOTED")
+                            val isRooted = checkRootStatus()
+                            if (isRooted) violations.add("DEVICE_ROOTED")
 
-                        val isEmulator = checkEmulatorStatus()
-                        if (isEmulator) violations.add("EMULATOR_DETECTED")
+                            val isEmulator = checkEmulatorStatus()
+                            if (isEmulator) violations.add("EMULATOR_DETECTED")
 
-                        val isDebugger = checkDebuggerStatus()
-                        if (isDebugger) violations.add("DEBUGGER_ATTACHED")
+                            val isDebugger = checkDebuggerStatus()
+                            if (isDebugger) violations.add("DEBUGGER_ATTACHED")
 
-                        val currentSignature = getSigningCertificateSha256()
-                        val isTampered = currentSignature.isNotEmpty() &&
-                                !currentSignature.equals(GENUINE_SIGNATURE_SHA256, ignoreCase = true)
-                        if (isTampered) violations.add("APK_SIGNATURE_TAMPERED")
+                            val currentSignature = getSigningCertificateSha256()
+                            val isTampered = currentSignature.isEmpty() ||
+                                    !currentSignature.equals(GENUINE_SIGNATURE_SHA256, ignoreCase = true)
+                            if (isTampered) violations.add("APK_SIGNATURE_TAMPERED")
 
-                        val isHooked = checkFridaOrHookPresent()
-                        if (isHooked) violations.add("HOOKING_FRAMEWORK_DETECTED")
+                            val isHooked = checkFridaOrHookPresent()
+                            if (isHooked) violations.add("HOOKING_FRAMEWORK_DETECTED")
 
-                        val data = hashMapOf<String, Any>(
-                            "isSecure" to violations.isEmpty(),
-                            "isRooted" to isRooted,
-                            "isEmulator" to isEmulator,
-                            "isDebugger" to isDebugger,
-                            "isTampered" to isTampered,
-                            "isHooked" to isHooked,
-                            "signatureSha256" to currentSignature,
-                            "violations" to violations
-                        )
-                        result.success(data)
-                    } catch (e: Exception) {
-                        result.error("SECURITY_CHECK_ERROR", e.localizedMessage, null)
-                    }
+                            val data = hashMapOf<String, Any>(
+                                "isSecure" to violations.isEmpty(),
+                                "isRooted" to isRooted,
+                                "isEmulator" to isEmulator,
+                                "isDebugger" to isDebugger,
+                                "isTampered" to isTampered,
+                                "isHooked" to isHooked,
+                                "signatureSha256" to currentSignature,
+                                "violations" to violations
+                            )
+                            runOnUiThread { result.success(data) }
+                        } catch (e: Exception) {
+                            runOnUiThread { result.error("SECURITY_CHECK_ERROR", e.localizedMessage, null) }
+                        }
+                    }.start()
                 }
                 else -> result.notImplemented()
             }
@@ -267,8 +268,9 @@ class MainActivity : AudioServiceActivity() {
         // 3. Execution check
         return try {
             val process = Runtime.getRuntime().exec(arrayOf("which", "su"))
-            val reader = BufferedReader(FileReader(File("/dev/null")))
-            process.waitFor() == 0
+            val exited = process.waitFor()
+            process.destroy()
+            exited == 0
         } catch (_: Exception) {
             false
         }
@@ -300,16 +302,16 @@ class MainActivity : AudioServiceActivity() {
 
         // Check TracerPid in /proc/self/status
         return try {
-            val reader = BufferedReader(FileReader("/proc/self/status"))
-            var line: String?
             var tracerPid = 0
-            while (reader.readLine().also { line = it } != null) {
-                if (line!!.startsWith("TracerPid:")) {
-                    tracerPid = line!!.substring("TracerPid:".length).trim().toIntOrNull() ?: 0
-                    break
+            BufferedReader(FileReader("/proc/self/status")).use { reader ->
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    if (line!!.startsWith("TracerPid:")) {
+                        tracerPid = line!!.substring("TracerPid:".length).trim().toIntOrNull() ?: 0
+                        break
+                    }
                 }
             }
-            reader.close()
             tracerPid > 0
         } catch (_: Exception) {
             false
@@ -341,24 +343,23 @@ class MainActivity : AudioServiceActivity() {
     private fun checkFridaOrHookPresent(): Boolean {
         // 1. Check for Frida / Xposed shared libraries in /proc/self/maps
         try {
-            val reader = BufferedReader(FileReader("/proc/self/maps"))
-            var line: String?
-            while (reader.readLine().also { line = it } != null) {
-                val lower = line!!.lowercase()
-                if (lower.contains("frida") || lower.contains("gadget") || lower.contains("xposed")) {
-                    reader.close()
-                    return true
+            BufferedReader(FileReader("/proc/self/maps")).use { reader ->
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    val lower = line!!.lowercase()
+                    if (lower.contains("frida") || lower.contains("gadget") || lower.contains("xposed")) {
+                        return true
+                    }
                 }
             }
-            reader.close()
         } catch (_: Exception) {}
 
         // 2. Check Frida default server port (27042)
         try {
-            val socket = Socket()
-            socket.connect(InetSocketAddress("127.0.0.1", 27042), 50)
-            socket.close()
-            return true
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", 27042), 50)
+                return true
+            }
         } catch (_: Exception) {}
 
         return false

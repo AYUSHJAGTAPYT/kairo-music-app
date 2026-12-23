@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers.dart';
 import '../services/audio_player_service.dart';
+import 'kairo_ui.dart';
 
 class QueueModal extends ConsumerWidget {
   const QueueModal({super.key});
@@ -13,17 +15,6 @@ class QueueModal extends ConsumerWidget {
       useRootNavigator: true,
       backgroundColor: Colors.transparent,
       builder: (context) => const QueueModal(),
-    );
-  }
-
-  Widget _buildPlaceholder([double size = 48]) {
-    return Container(
-      width: size,
-      height: size,
-      color: const Color(0xFF282828),
-      child: Center(
-        child: Icon(Icons.music_note, color: Colors.white54, size: size * 0.45),
-      ),
     );
   }
 
@@ -71,7 +62,8 @@ class QueueModal extends ConsumerWidget {
                           fontWeight: FontWeight.bold,
                           fontFamily: 'Montserrat',
                         ),
-                        maxLines: 1,
+                        maxLines: 2,
+                        textAlign: TextAlign.center,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -98,42 +90,20 @@ class QueueModal extends ConsumerWidget {
                   ),
                   const SizedBox(height: 12),
 
-                  // Now Playing Track Row matching Album Radio.png
                   if (currentTrack != null)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
-                      leading: ClipRRect(
+                      leading: KairoArtworkImage(
+                        networkUrl: currentTrack.artworkUrl,
+                        assetPath: currentTrack.assetArtwork,
+                        width: 48,
+                        height: 48,
                         borderRadius: BorderRadius.circular(4),
-                        child: (currentTrack.artworkUrl != null && currentTrack.artworkUrl!.isNotEmpty)
-                            ? Image.network(
-                                currentTrack.artworkUrl!,
-                                width: 48,
-                                height: 48,
-                                fit: BoxFit.cover,
-                                errorBuilder: (context, error, stackTrace) => (currentTrack.assetArtwork != null)
-                                    ? Image.asset(
-                                        currentTrack.assetArtwork!,
-                                        width: 48,
-                                        height: 48,
-                                        fit: BoxFit.cover,
-                                        errorBuilder: (c, e, s) => _buildPlaceholder(48),
-                                      )
-                                    : _buildPlaceholder(48),
-                              )
-                            : (currentTrack.assetArtwork != null)
-                                ? Image.asset(
-                                    currentTrack.assetArtwork!,
-                                    width: 48,
-                                    height: 48,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (c, e, s) => _buildPlaceholder(48),
-                                  )
-                                : _buildPlaceholder(48),
                       ),
                       title: Text(
                         currentTrack.title,
                         style: const TextStyle(
-                          color: Color(0xFF1ED760), // Active green from Album Radio.png
+                          color: Color(0xFF1ED760),
                           fontSize: 15,
                           fontWeight: FontWeight.bold,
                         ),
@@ -179,6 +149,7 @@ class QueueModal extends ConsumerWidget {
                       const SizedBox(width: 8),
                       TextButton(
                         onPressed: () {
+                          HapticFeedback.lightImpact();
                           ref.read(playbackQueueProvider.notifier).clearQueue();
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(content: Text("Queue cleared")),
@@ -190,58 +161,77 @@ class QueueModal extends ConsumerWidget {
                   ),
                   const SizedBox(height: 8),
 
-                  // Upcoming Tracks List
-                  ...upcomingTracks.asMap().entries.map((entry) {
-                    final subIdx = entry.key;
-                    final track = entry.value;
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: ClipRRect(
-                        borderRadius: BorderRadius.circular(4),
-                        child: (track.artworkUrl != null && track.artworkUrl!.isNotEmpty)
-                            ? Image.network(
-                                track.artworkUrl!,
-                                width: 44,
-                                height: 44,
-                                fit: BoxFit.cover,
-                                errorBuilder: (context, error, stackTrace) => (track.assetArtwork != null)
-                                    ? Image.asset(
-                                        track.assetArtwork!,
-                                        width: 44,
-                                        height: 44,
-                                        fit: BoxFit.cover,
-                                        errorBuilder: (c, e, s) => _buildPlaceholder(44),
-                                      )
-                                    : _buildPlaceholder(44),
-                              )
-                            : (track.assetArtwork != null)
-                                ? Image.asset(
-                                    track.assetArtwork!,
-                                    width: 44,
-                                    height: 44,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (c, e, s) => _buildPlaceholder(44),
-                                  )
-                                : _buildPlaceholder(44),
+                  // Interactive Drag-Reorderable Upcoming Queue List
+                  if (upcomingTracks.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 20),
+                      child: Text(
+                        "No upcoming tracks queued",
+                        style: TextStyle(color: Colors.white54, fontSize: 13),
                       ),
-                      title: Text(
-                        track.title,
-                        style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        track.artist,
-                        style: const TextStyle(color: Colors.white54, fontSize: 13),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: const Icon(Icons.drag_handle, color: Colors.white38, size: 22),
-                      onTap: () {
-                        ref.read(playbackQueueProvider.notifier).playIndex(currentIndex + 1 + subIdx);
+                    )
+                  else
+                    ReorderableListView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      buildDefaultDragHandles: false,
+                      onReorderStart: (_) => HapticFeedback.lightImpact(),
+                      onReorderItem: (oldIndex, newIndex) {
+                        HapticFeedback.selectionClick();
+                        ref.read(playbackQueueProvider.notifier).reorderUpcoming(oldIndex, newIndex);
                       },
-                    );
-                  }),
+                      itemCount: upcomingTracks.length,
+                      itemBuilder: (context, subIdx) {
+                        final track = upcomingTracks[subIdx];
+                        return Dismissible(
+                          key: ValueKey('queue_${track.title}_${track.artist}_$subIdx'),
+                          direction: DismissDirection.endToStart,
+                          background: Container(
+                            alignment: Alignment.centerRight,
+                            padding: const EdgeInsets.only(right: 16),
+                            color: const Color(0xFFE91429).withValues(alpha: 0.25),
+                            child: const Icon(Icons.delete_outline, color: Color(0xFFE91429)),
+                          ),
+                          onDismissed: (_) {
+                            HapticFeedback.lightImpact();
+                            ref.read(playbackQueueProvider.notifier).removeUpcomingAt(subIdx);
+                          },
+                          child: ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: KairoArtworkImage(
+                              networkUrl: track.artworkUrl,
+                              assetPath: track.assetArtwork,
+                              width: 44,
+                              height: 44,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            title: Text(
+                              track.title,
+                              style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              track.artist,
+                              style: const TextStyle(color: Colors.white54, fontSize: 13),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: ReorderableDragStartListener(
+                              index: subIdx,
+                              child: const Padding(
+                                padding: EdgeInsets.all(8.0),
+                                child: Icon(Icons.drag_handle, color: Colors.white54, size: 22),
+                              ),
+                            ),
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              ref.read(playbackQueueProvider.notifier).playIndex(currentIndex + 1 + subIdx);
+                            },
+                          ),
+                        );
+                      },
+                    ),
 
                   const SizedBox(height: 24),
                 ],
@@ -264,14 +254,22 @@ class QueueModal extends ConsumerWidget {
                       color: isShuffle ? const Color(0xFF1ED760) : Colors.white54,
                       size: 24,
                     ),
-                    onPressed: () => ref.read(isShuffleProvider.notifier).toggle(),
+                    onPressed: () {
+                      HapticFeedback.lightImpact();
+                      ref.read(isShuffleProvider.notifier).toggle();
+                    },
                   ),
                   IconButton(
                     icon: const Icon(Icons.skip_previous, color: Colors.white, size: 30),
-                    onPressed: () => ref.read(playbackQueueProvider.notifier).skipPrevious(),
+                    onPressed: () {
+                      HapticFeedback.mediumImpact();
+                      ref.read(playbackQueueProvider.notifier).skipPrevious();
+                    },
                   ),
-                  GestureDetector(
+                  PressableScale(
+                    pressedScale: 0.94,
                     onTap: () {
+                      HapticFeedback.mediumImpact();
                       ref.read(isPlayingProvider.notifier).toggle();
                     },
                     child: Container(
@@ -281,28 +279,32 @@ class QueueModal extends ConsumerWidget {
                         color: Colors.white,
                         shape: BoxShape.circle,
                       ),
-                      child: Icon(
-                        isPlaying ? Icons.pause : Icons.play_arrow,
-                        color: Colors.black,
-                        size: 32,
+                      child: Center(
+                        child: PlayPauseAnimatedIcon(
+                          isPlaying: isPlaying,
+                          color: Colors.black,
+                          size: 32,
+                        ),
                       ),
                     ),
                   ),
                   IconButton(
                     icon: const Icon(Icons.skip_next, color: Colors.white, size: 30),
-                    onPressed: () => ref.read(playbackQueueProvider.notifier).skipNext(),
+                    onPressed: () {
+                      HapticFeedback.mediumImpact();
+                      ref.read(playbackQueueProvider.notifier).skipNext();
+                    },
                   ),
                   IconButton(
                     icon: Icon(
-                      repeatMode == SpotifyRepeatMode.one
-                          ? Icons.repeat_one
-                          : Icons.repeat,
-                      color: repeatMode != SpotifyRepeatMode.off
-                          ? const Color(0xFF1ED760)
-                          : Colors.white54,
+                      repeatMode == SpotifyRepeatMode.one ? Icons.repeat_one : Icons.repeat,
+                      color: repeatMode != SpotifyRepeatMode.off ? const Color(0xFF1ED760) : Colors.white54,
                       size: 24,
                     ),
-                    onPressed: () => ref.read(repeatModeProvider.notifier).cycle(),
+                    onPressed: () {
+                      HapticFeedback.lightImpact();
+                      ref.read(repeatModeProvider.notifier).cycle();
+                    },
                   ),
                 ],
               ),

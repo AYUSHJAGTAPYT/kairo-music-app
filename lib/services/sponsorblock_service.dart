@@ -42,7 +42,6 @@ class SponsorBlockService {
 
   static const String _prefEnabledKey = "kairo_sponsorblock_enabled";
   static const String _legacyPrefEnabledKey = "spotify_sponsorblock_enabled";
-  static const String _apiBase = "https://sponsor.ajay.app/api/skipSegments";
 
   bool _enabled = true;
   final Map<String, List<SponsorSegment>> _cache = {};
@@ -91,6 +90,7 @@ class SponsorBlockService {
     if (!_enabled || videoId == null || videoId.isEmpty) return;
 
     final segments = await getSegments(videoId);
+    if (_activeVideoId != videoId) return;
     _activeSegments = segments;
 
     // If an intro segment starts at 0.0, skip immediately before sound begins
@@ -100,7 +100,7 @@ class SponsorBlockService {
         orElse: () => const SponsorSegment(start: -1, end: -1, category: '', uuid: ''),
       );
 
-      if (intro.start >= 0) {
+      if (intro.start >= 0 && _activeVideoId == videoId) {
         debugPrint("[SponsorBlock] Skipping intro dialogue (${intro.start}s -> ${intro.end}s) on '$title'");
         _triggerSkip(intro, AudioPlayerService(), Duration.zero);
       }
@@ -113,8 +113,11 @@ class SponsorBlockService {
     }
 
     try {
-      final url = Uri.parse("$_apiBase?videoID=$videoId&categories=%5B%22music_offtopic%22%5D");
-      final resp = await http.get(url, headers: {
+      final uri = Uri.https('sponsor.ajay.app', '/api/skipSegments', {
+        'videoID': videoId,
+        'categories': '["music_offtopic"]',
+      });
+      final resp = await http.get(uri, headers: {
         "User-Agent": "Kairo-Player-SponsorBlock/1.0",
       }).timeout(const Duration(seconds: 3));
 
@@ -136,14 +139,15 @@ class SponsorBlockService {
           }
         }
         _cache[videoId] = segments;
-        debugPrint("[SponsorBlock] Found ${segments.length} skip segments for video $videoId");
         return segments;
+      } else if (resp.statusCode == 404) {
+        // Explicit 404 means no segments exist for this video
+        _cache[videoId] = [];
       }
     } catch (_) {
-      // Offline / network failure / 404
+      // Do not cache transient offline / network failures
     }
 
-    _cache[videoId] = [];
     return [];
   }
 

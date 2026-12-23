@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'choose_artists_screen.dart';
-import '../../services/user_session_service.dart';
+import '../../providers/user_session_provider.dart';
 
 class SignupEmailScreen extends StatefulWidget {
   const SignupEmailScreen({super.key});
@@ -118,7 +120,13 @@ class _SignupEmailScreenState extends State<SignupEmailScreen> {
                     ),
                     onPressed: () {
                       final email = _emailController.text.trim();
-                      if (email.isEmpty) return;
+                      if (!email.contains('@') || !email.contains('.')) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Please enter a valid email address.')),
+                        );
+                        return;
+                      }
+                      HapticFeedback.lightImpact();
                       Navigator.push(
                         context,
                         MaterialPageRoute(
@@ -271,7 +279,13 @@ class _SignupPasswordScreenState extends State<SignupPasswordScreen> {
                     ),
                     onPressed: () {
                       final pass = _passController.text;
-                      if (pass.isEmpty) return;
+                      if (pass.length < 8) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Password must be at least 8 characters long.')),
+                        );
+                        return;
+                      }
+                      HapticFeedback.lightImpact();
                       Navigator.push(
                         context,
                         MaterialPageRoute(
@@ -653,7 +667,7 @@ class _SignupNameScreenState extends State<SignupNameScreen> {
 }
 
 // Step 5: Mandatory Phone Number Screen (for subscription renewal & recovery)
-class SignupPhoneScreen extends StatefulWidget {
+class SignupPhoneScreen extends ConsumerStatefulWidget {
   final String email;
   final String password;
   final String gender;
@@ -670,10 +684,10 @@ class SignupPhoneScreen extends StatefulWidget {
   });
 
   @override
-  State<SignupPhoneScreen> createState() => _SignupPhoneScreenState();
+  ConsumerState<SignupPhoneScreen> createState() => _SignupPhoneScreenState();
 }
 
-class _SignupPhoneScreenState extends State<SignupPhoneScreen> {
+class _SignupPhoneScreenState extends ConsumerState<SignupPhoneScreen> {
   final TextEditingController _phoneController = TextEditingController();
   bool _isValidPhone = false;
 
@@ -698,11 +712,12 @@ class _SignupPhoneScreenState extends State<SignupPhoneScreen> {
   void _handleContinue() async {
     final digits = _phoneController.text.replaceAll(RegExp(r'\D'), '');
     if (digits.length != 10) return;
+    HapticFeedback.lightImpact();
     final formattedPhone = "+91 $digits";
 
     if (widget.isPostLoginBinding) {
-      // Update existing logged-in account with verified phone number
-      await UserSessionService.instance.updateActiveAccount(
+      // Update existing logged-in account & provider state with verified phone number
+      await ref.read(currentUserProvider.notifier).updateProfile(
         phoneNumber: formattedPhone,
       );
       if (mounted) {

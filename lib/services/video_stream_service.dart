@@ -114,6 +114,7 @@ class VideoStreamService {
           height: chosenMuxed.videoResolution.height,
           duration: Duration.zero,
         );
+        if (_cache.length > 30) _cache.remove(_cache.keys.first);
         _cache[cacheKey] = videoInfo;
         debugPrint("[VideoStreamService] Resolved muxed video stream (${chosenMuxed.qualityLabel}): $proxiedUrl");
         return videoInfo;
@@ -136,6 +137,7 @@ class VideoStreamService {
           height: chosenVideo.videoResolution.height,
           duration: Duration.zero,
         );
+        if (_cache.length > 30) _cache.remove(_cache.keys.first);
         _cache[cacheKey] = videoInfo;
         debugPrint("[VideoStreamService] Resolved video-only stream (${chosenVideo.qualityLabel}): $proxiedUrl");
         return videoInfo;

@@ -87,26 +87,27 @@ class _PremiumScreenState extends ConsumerState<PremiumScreen> {
       _statusError = null;
     });
 
-    final success = await _subService.redeemLicenseKey(text);
+    final result = await _subService.redeemVoucherCode(text);
     if (!mounted) return;
 
     setState(() {
       _isLoading = false;
     });
 
-    if (success) {
+    if (result.success) {
+      HapticFeedback.mediumImpact();
       _keyController.clear();
       setState(() => _showKeyInput = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('License Key Redeemed! Premium Activated.'),
-          backgroundColor: Color(0xFF1ED760),
-          duration: Duration(seconds: 2),
+        SnackBar(
+          content: Text(result.message),
+          backgroundColor: const Color(0xFF1ED760),
+          duration: const Duration(seconds: 2),
         ),
       );
     } else {
       setState(() {
-        _statusError = 'Invalid or expired license key. Please check and try again.';
+        _statusError = result.message;
       });
     }
   }
@@ -554,7 +555,12 @@ class _PremiumScreenState extends ConsumerState<PremiumScreen> {
           const SizedBox(height: 4),
           Text(
             '${sub.formattedRemainingTime} • Expires: ${sub.expiryDate != null ? "${sub.expiryDate!.day}/${sub.expiryDate!.month}/${sub.expiryDate!.year}" : "N/A"}',
-            style: const TextStyle(color: Color(0xFF1ED760), fontSize: 12, fontWeight: FontWeight.w600),
+            style: const TextStyle(
+              color: Color(0xFF1ED760),
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
           ),
           const SizedBox(height: 12),
           Divider(color: Colors.white.withValues(alpha: 0.08), height: 1),

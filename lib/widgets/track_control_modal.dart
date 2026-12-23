@@ -1,22 +1,43 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../providers.dart';
 import '../providers/user_session_provider.dart';
 import '../services/audio_player_service.dart';
+import '../services/subscription_service.dart';
+import '../services/user_session_service.dart';
 import '../screens/playlist_screen.dart';
 import 'song_share_modal.dart';
 import 'add_to_playlist_modal.dart';
 import 'sleep_timer_modal.dart';
-import 'queue_modal.dart';
 import 'audio_fx_modal.dart';
+import 'kairo_ui.dart';
+import 'subscription_paywall_modal.dart';
 import '../services/palette_service.dart';
 import '../services/download_manager_service.dart';
 
 /// 1:1 Replica of Track.png (Spotify Track Options Modal)
-class TrackControlModal extends ConsumerWidget {
+class TrackControlModal extends ConsumerStatefulWidget {
   final TrackMetadata track;
+  final BuildContext? hostContext;
 
-  const TrackControlModal({super.key, required this.track});
+  const TrackControlModal({
+    super.key,
+    required this.track,
+    this.hostContext,
+  });
+
+  static const String _hiddenPrefsKey = 'kairo_hidden_tracks_v1';
+
+  static String _hiddenKey(String title, String artist) =>
+      '${title.trim().toLowerCase()}|${artist.trim().toLowerCase()}';
+
+  static Future<bool> isTrackHidden(String title, String artist) async {
+    final prefs = await SharedPreferences.getInstance();
+    final list = prefs.getStringList(_hiddenPrefsKey) ?? const <String>[];
+    return list.contains(_hiddenKey(title, artist));
+  }
 
   static Future<void> show(BuildContext context, TrackMetadata track) {
     return showModalBottomSheet(
@@ -24,17 +45,57 @@ class TrackControlModal extends ConsumerWidget {
       isScrollControlled: true,
       useRootNavigator: true,
       backgroundColor: Colors.transparent,
-      builder: (context) => TrackControlModal(track: track),
+      builder: (_) => TrackControlModal(track: track, hostContext: context),
     );
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final user = ref.watch(currentUserProvider).value;
-    final isTrackLiked = user != null &&
-        user.likedTracks.any((t) =>
-            (t['title'] as String? ?? '').trim().toLowerCase() ==
-            track.title.trim().toLowerCase());
+  ConsumerState<TrackControlModal> createState() => _TrackControlModalState();
+}
+
+class _TrackControlModalState extends ConsumerState<TrackControlModal> {
+  bool _isHidden = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadHiddenState();
+  }
+
+  Future<void> _loadHiddenState() async {
+    final hidden = await TrackControlModal.isTrackHidden(widget.track.title, widget.track.artist);
+    if (mounted) {
+      setState(() => _isHidden = hidden);
+    }
+  }
+
+  Future<bool> _toggleHidden() async {
+    final prefs = await SharedPreferences.getInstance();
+    final list = List<String>.from(prefs.getStringList(TrackControlModal._hiddenPrefsKey) ?? const <String>[]);
+    final key = TrackControlModal._hiddenKey(widget.track.title, widget.track.artist);
+    final bool nowHidden;
+    if (list.contains(key)) {
+      list.remove(key);
+      nowHidden = false;
+    } else {
+      list.add(key);
+      nowHidden = true;
+    }
+    await prefs.setStringList(TrackControlModal._hiddenPrefsKey, list);
+    return nowHidden;
+  }
+
+  BuildContext _resolveParentContext(BuildContext sheetContext) {
+    final host = widget.hostContext;
+    if (host != null && host.mounted) return host;
+    return Navigator.of(sheetContext, rootNavigator: true).context;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final track = widget.track;
+    ref.watch(currentUserProvider);
+    final isTrackLiked = UserSessionService.instance.isTrackLiked(track.title, artist: track.artist);
     final String? imageAsset = track.assetArtwork;
 
     final paletteAsync = ref.watch(trackPaletteProvider(track));
@@ -71,42 +132,12 @@ class TrackControlModal extends ConsumerWidget {
             const SizedBox(height: 16),
 
             // Artwork centered
-            ClipRRect(
+            KairoArtworkImage(
+              networkUrl: track.artworkUrl,
+              assetPath: imageAsset,
+              width: 140,
+              height: 140,
               borderRadius: BorderRadius.circular(8),
-              child: (track.artworkUrl != null && track.artworkUrl!.isNotEmpty)
-                  ? Image.network(
-                      track.artworkUrl!,
-                      width: 140,
-                      height: 140,
-                      fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) => (imageAsset != null && imageAsset.isNotEmpty)
-                          ? Image.asset(imageAsset, width: 140, height: 140, fit: BoxFit.cover)
-                          : Container(
-                              width: 140,
-                              height: 140,
-                              color: const Color(0xFF282828),
-                              child: const Icon(Icons.music_note, color: Colors.white38, size: 48),
-                            ),
-                    )
-                  : (imageAsset != null && imageAsset.isNotEmpty)
-                      ? Image.asset(
-                          imageAsset,
-                          width: 140,
-                          height: 140,
-                          fit: BoxFit.cover,
-                          errorBuilder: (context, error, stackTrace) => Container(
-                            width: 140,
-                            height: 140,
-                            color: const Color(0xFF282828),
-                            child: const Icon(Icons.music_note, color: Colors.white38, size: 48),
-                          ),
-                        )
-                      : Container(
-                          width: 140,
-                          height: 140,
-                          color: const Color(0xFF282828),
-                          child: const Icon(Icons.music_note, color: Colors.white38, size: 48),
-                        ),
             ),
             const SizedBox(height: 14),
 
@@ -155,8 +186,11 @@ class TrackControlModal extends ConsumerWidget {
                     iconColor: isTrackLiked ? const Color(0xFF1ED760) : Colors.white,
                     title: isTrackLiked ? "Liked" : "Like",
                     onTap: () async {
+                      HapticFeedback.selectionClick();
+                      final parentCtx = _resolveParentContext(context);
+                      final container = ProviderScope.containerOf(parentCtx);
                       final wasLiked = isTrackLiked;
-                      await ref.read(isLikedProvider.notifier).toggleTrack(
+                      await container.read(isLikedProvider.notifier).toggleTrack(
                         title: track.title,
                         artist: track.artist,
                         album: track.album,
@@ -165,9 +199,9 @@ class TrackControlModal extends ConsumerWidget {
                         fullStreamUrl: track.directStreamUrl,
                         previewUrl: track.previewUrl,
                       );
-                      if (context.mounted) {
-                        Navigator.pop(context);
-                        ScaffoldMessenger.of(context).showSnackBar(
+                      if (context.mounted) Navigator.pop(context);
+                      if (parentCtx.mounted) {
+                        ScaffoldMessenger.maybeOf(parentCtx)?.showSnackBar(
                           SnackBar(
                             content: Text(!wasLiked ? "Added to Liked Songs" : "Removed from Liked Songs"),
                             duration: const Duration(seconds: 2),
@@ -194,10 +228,11 @@ class TrackControlModal extends ConsumerWidget {
                             ? "Downloaded for offline listening (Tap to remove)"
                             : (isDownloading ? "Downloading in progress..." : "Download"),
                         onTap: () {
+                          final parentCtx = _resolveParentContext(context);
                           Navigator.pop(context);
                           if (isDownloaded) {
                             DownloadManagerService.instance.deleteDownload(track.title, track.artist);
-                            ScaffoldMessenger.of(context).showSnackBar(
+                            ScaffoldMessenger.maybeOf(parentCtx)?.showSnackBar(
                               SnackBar(content: Text("Removed '${track.title}' from downloads")),
                             );
                           } else if (!isDownloading) {
@@ -209,7 +244,7 @@ class TrackControlModal extends ConsumerWidget {
                               duration: track.duration ?? const Duration(minutes: 3),
                               directStreamUrl: track.directStreamUrl,
                             );
-                            ScaffoldMessenger.of(context).showSnackBar(
+                            ScaffoldMessenger.maybeOf(parentCtx)?.showSnackBar(
                               SnackBar(content: Text("Downloading '${track.title}' for offline listening")),
                             );
                           }
@@ -220,69 +255,103 @@ class TrackControlModal extends ConsumerWidget {
 
                   // 3. Hide song
                   _buildActionTile(
-                    icon: Icons.remove_circle_outline,
-                    title: "Hide song",
-                    onTap: () {
-                      Navigator.pop(context);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text("We won't play '${track.title}' again")),
-                      );
+                    icon: _isHidden ? Icons.visibility_outlined : Icons.remove_circle_outline,
+                    iconColor: _isHidden ? const Color(0xFF1ED760) : Colors.white,
+                    title: _isHidden ? "Hidden (Tap to unhide)" : "Hide song",
+                    onTap: () async {
+                      final parentCtx = _resolveParentContext(context);
+                      final nowHidden = await _toggleHidden();
+                      if (context.mounted) Navigator.pop(context);
+                      if (parentCtx.mounted) {
+                        ScaffoldMessenger.maybeOf(parentCtx)?.showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              nowHidden
+                                  ? "Hidden '${track.title}'"
+                                  : "Unhidden '${track.title}'",
+                            ),
+                          ),
+                        );
+                      }
                     },
                   ),
 
-                  // 3. Add to playlist
+                  // 4. Add to playlist
                   _buildActionTile(
                     icon: Icons.playlist_add,
                     title: "Add to playlist",
                     onTap: () {
+                      final parentCtx = _resolveParentContext(context);
                       Navigator.pop(context);
-                      _showAddToPlaylistSheet(context, ref);
+                      if (parentCtx.mounted) {
+                        AddToPlaylistModal.show(parentCtx, track: track);
+                      }
                     },
                   ),
 
-                  // 4. Add to queue
+                  // 5. Add to queue
                   _buildActionTile(
                     icon: Icons.queue_music,
                     title: "Add to queue",
                     onTap: () {
-                      ref.read(playbackQueueProvider.notifier).addToQueue(track);
+                      final parentCtx = _resolveParentContext(context);
+                      final container = ProviderScope.containerOf(parentCtx);
+                      container.read(playbackQueueProvider.notifier).addToQueue(track);
                       Navigator.pop(context);
-                      ScaffoldMessenger.of(context).showSnackBar(
+                      ScaffoldMessenger.maybeOf(parentCtx)?.showSnackBar(
                         SnackBar(content: Text("Added '${track.title}' to queue")),
                       );
                     },
                   ),
 
-                  // 5. Share
+                  // 6. Share
                   _buildActionTile(
                     icon: Icons.share_outlined,
                     title: "Share",
                     onTap: () {
+                      final parentCtx = _resolveParentContext(context);
                       Navigator.pop(context);
-                      SongShareModal.show(context, track);
+                      if (parentCtx.mounted) {
+                        SongShareModal.show(parentCtx, track);
+                      }
                     },
                   ),
 
-                  // 6. Go to radio
+                  // 7. Go to radio
                   _buildActionTile(
                     icon: Icons.sensors,
                     title: "Go to radio",
                     onTap: () {
+                      final parentCtx = _resolveParentContext(context);
+                      final container = ProviderScope.containerOf(parentCtx);
                       Navigator.pop(context);
-                      QueueModal.show(context);
+                      final sub = SubscriptionService.instance.currentSubscription;
+                      if (sub == null || !sub.isActive) {
+                        if (parentCtx.mounted) SubscriptionPaywallModal.show(parentCtx);
+                        return;
+                      }
+                      container.read(playbackQueueProvider.notifier).playSingleWithAutoplay(
+                        track,
+                        sourceTitle: "${track.title} Radio",
+                      );
+                      ScaffoldMessenger.maybeOf(parentCtx)?.showSnackBar(
+                        SnackBar(content: Text("Playing Radio based on '${track.title}'")),
+                      );
                     },
                   ),
 
-                  // 7. View album
+                  // 8. View album
                   _buildActionTile(
                     icon: Icons.album_outlined,
                     title: "View album",
                     onTap: () {
+                      final parentCtx = _resolveParentContext(context);
                       Navigator.pop(context);
+                      if (!parentCtx.mounted) return;
                       Navigator.push(
-                        context,
+                        parentCtx,
                         MaterialPageRoute(
-                          builder: (context) => PlaylistScreen(
+                          builder: (_) => PlaylistScreen(
                             title: track.album.isNotEmpty ? track.album : track.title,
                             subtitle: "Album • ${track.artist}",
                             coverImage: imageAsset ?? "assets/album-placeholder.png",
@@ -295,17 +364,19 @@ class TrackControlModal extends ConsumerWidget {
                     },
                   ),
 
-                  // 8. View artist
+                  // 9. View artist
                   _buildActionTile(
                     icon: Icons.person_outline,
                     title: "View artist",
                     onTap: () {
+                      final parentCtx = _resolveParentContext(context);
                       Navigator.pop(context);
+                      if (!parentCtx.mounted) return;
                       final primaryArtist = track.artist.split(',').first.trim();
                       Navigator.push(
-                        context,
+                        parentCtx,
                         MaterialPageRoute(
-                          builder: (context) => PlaylistScreen(
+                          builder: (_) => PlaylistScreen(
                             title: primaryArtist,
                             subtitle: "Artist • Kairo",
                             coverImage: imageAsset ?? "assets/user-placeholder.png",
@@ -318,33 +389,36 @@ class TrackControlModal extends ConsumerWidget {
                     },
                   ),
 
-                  // 9. Song credits
+                  // 10. Song credits
                   _buildActionTile(
                     icon: Icons.groups_outlined,
                     title: "Song credits",
                     onTap: () {
+                      final parentCtx = _resolveParentContext(context);
                       Navigator.pop(context);
-                      _showCreditsDialog(context);
+                      if (parentCtx.mounted) _showCreditsDialog(parentCtx);
                     },
                   ),
 
-                  // 10. Sound Studio & Equalizer
+                  // 11. Sound Studio & Equalizer
                   _buildActionTile(
                     icon: Icons.tune,
                     title: "Sound Studio & Equalizer",
                     onTap: () {
+                      final parentCtx = _resolveParentContext(context);
                       Navigator.pop(context);
-                      AudioFxModal.show(context);
+                      if (parentCtx.mounted) AudioFxModal.show(parentCtx);
                     },
                   ),
 
-                  // 11. Sleep timer
+                  // 12. Sleep timer
                   _buildActionTile(
                     icon: Icons.nightlight_outlined,
                     title: "Sleep timer",
                     onTap: () {
+                      final parentCtx = _resolveParentContext(context);
                       Navigator.pop(context);
-                      SleepTimerModal.show(context);
+                      if (parentCtx.mounted) SleepTimerModal.show(parentCtx);
                     },
                   ),
                 ],
@@ -393,9 +467,11 @@ class TrackControlModal extends ConsumerWidget {
     );
   }
 
-  void _showCreditsDialog(BuildContext context) {
+  void _showCreditsDialog(BuildContext parentCtx) {
+    final track = widget.track;
+    final isOfflineSaved = DownloadManagerService.instance.isTrackDownloaded(track.title, track.artist);
     showDialog(
-      context: context,
+      context: parentCtx,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF282828),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -407,14 +483,19 @@ class TrackControlModal extends ConsumerWidget {
             const Text("Performed by", style: TextStyle(color: Colors.white54, fontSize: 12)),
             const SizedBox(height: 2),
             Text(track.artist, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+            if (track.album.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              const Text("Album", style: TextStyle(color: Colors.white54, fontSize: 12)),
+              const SizedBox(height: 2),
+              Text(track.album, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+            ],
             const SizedBox(height: 14),
-            const Text("Written by", style: TextStyle(color: Colors.white54, fontSize: 12)),
+            const Text("Playback Source", style: TextStyle(color: Colors.white54, fontSize: 12)),
             const SizedBox(height: 2),
-            Text(track.artist, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
-            const SizedBox(height: 14),
-            const Text("Source & Audio Quality", style: TextStyle(color: Colors.white54, fontSize: 12)),
-            const SizedBox(height: 2),
-            const Text("Master Quality Audio (320kbps Lossless)", style: TextStyle(color: Color(0xFF1ED760), fontWeight: FontWeight.bold, fontSize: 13)),
+            Text(
+              isOfflineSaved ? "Downloaded Offline Audio" : "High-Quality Adaptive Stream",
+              style: const TextStyle(color: Color(0xFF1ED760), fontWeight: FontWeight.bold, fontSize: 13),
+            ),
           ],
         ),
         actions: [
@@ -425,9 +506,5 @@ class TrackControlModal extends ConsumerWidget {
         ],
       ),
     );
-  }
-
-  void _showAddToPlaylistSheet(BuildContext context, WidgetRef ref) {
-    AddToPlaylistModal.show(context, track: track);
   }
 }

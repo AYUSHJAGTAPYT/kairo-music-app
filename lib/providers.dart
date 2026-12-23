@@ -1,8 +1,10 @@
-import 'package:flutter/foundation.dart';
 import 'services/spotify_audio_handler.dart';
 import 'services/audio_device_service.dart';
 import 'services/lyrics_service.dart';
 import 'services/playback_effects_service.dart';
+import 'services/sleep_timer_service.dart';
+import 'services/download_manager_service.dart';
+import 'widgets/listening_on_modal.dart';
 import 'dart:async';
 import 'dart:math';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -54,11 +56,17 @@ class CurrentTrackNotifier extends Notifier<TrackMetadata?> {
 final currentTrackProvider = NotifierProvider<CurrentTrackNotifier, TrackMetadata?>(CurrentTrackNotifier.new);
 
 class IsPlayingNotifier extends Notifier<bool> {
+  StreamSubscription<PlayerState>? _sub;
+
   @override
   bool build() {
     final service = ref.watch(audioPlayerServiceProvider);
-    service.playerStateStream.listen((state) {
+    _sub?.cancel();
+    _sub = service.playerStateStream.listen((state) {
       this.state = state.playing;
+    });
+    ref.onDispose(() {
+      _sub?.cancel();
     });
     return service.player.playing;
   }
@@ -72,7 +80,7 @@ class IsPlayingNotifier extends Notifier<bool> {
       if (sub == null || !sub.isActive) {
         service.player.stop();
         final ctx = MyApp.navigatorKey.currentContext;
-        if (ctx != null) {
+        if (ctx != null && ctx.mounted) {
           SubscriptionPaywallModal.show(ctx);
         }
         return;
@@ -93,18 +101,27 @@ class IsPlayingNotifier extends Notifier<bool> {
 final isPlayingProvider = NotifierProvider<IsPlayingNotifier, bool>(IsPlayingNotifier.new);
 
 class ProgressNotifier extends Notifier<double> {
+  StreamSubscription<Duration>? _sub;
+
   @override
   double build() {
     final service = ref.watch(audioPlayerServiceProvider);
-
-    service.positionStream.listen((pos) {
+    _sub?.cancel();
+    _sub = service.positionStream.listen((pos) {
       final dur = service.player.duration;
       if (dur != null && dur.inMilliseconds > 0) {
         state = (pos.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0);
       }
     });
+    ref.onDispose(() {
+      _sub?.cancel();
+    });
 
-    return 0.15;
+    final dur = service.player.duration;
+    if (dur != null && dur.inMilliseconds > 0) {
+      return (service.player.position.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0);
+    }
+    return 0.0;
   }
 
   void setProgress(double value) {
@@ -202,26 +219,25 @@ class RepeatModeNotifier extends Notifier<SpotifyRepeatMode> {
   SpotifyRepeatMode build() => SpotifyRepeatMode.off;
 
   void cycle() {
+    // Keep ExoPlayer LoopMode.off so PlaybackQueueNotifier handles Repeat One & Repeat All reliably across queue
     final service = ref.read(audioPlayerServiceProvider);
+    service.player.setLoopMode(LoopMode.off);
     switch (state) {
       case SpotifyRepeatMode.off:
         state = SpotifyRepeatMode.all;
-        service.player.setLoopMode(LoopMode.all);
         break;
       case SpotifyRepeatMode.all:
         state = SpotifyRepeatMode.one;
-        service.player.setLoopMode(LoopMode.one);
         break;
       case SpotifyRepeatMode.one:
         state = SpotifyRepeatMode.off;
-        service.player.setLoopMode(LoopMode.off);
         break;
     }
   }
 }
 final repeatModeProvider = NotifierProvider<RepeatModeNotifier, SpotifyRepeatMode>(RepeatModeNotifier.new);
 
-// Active Playback Queue Notifier (handles Next, Previous, Auto-Advance, and Autoplay)
+// Active Playback Queue Notifier (handles Next, Previous, Auto-Advance, Reorder, and Autoplay)
 class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
   int _currentIndex = 0;
   String _sourceTitle = "Liked Songs";
@@ -229,9 +245,11 @@ class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
   StreamSubscription<Duration>? _crossfadeSub;
   bool _isAutoAdvancing = false;
   int _userQueuedCount = 0;
+  int _queueVersion = 0;
 
   int get currentIndex => _currentIndex;
   String get sourceTitle => _sourceTitle;
+  int get userQueuedCount => _userQueuedCount;
 
   @override
   List<TrackMetadata> build() {
@@ -240,11 +258,9 @@ class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
 
     if (SpotifyAudioHandler.isInitialized) {
       SpotifyAudioHandler.instance.onSkipToNext = () {
-        debugPrint("PlaybackQueueNotifier: skipNext triggered from SpotifyAudioHandler");
         skipNext();
       };
       SpotifyAudioHandler.instance.onSkipToPrevious = () {
-        debugPrint("PlaybackQueueNotifier: skipPrevious triggered from SpotifyAudioHandler");
         skipPrevious();
       };
       SpotifyAudioHandler.instance.onPlay = () async {
@@ -253,17 +269,32 @@ class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
       SpotifyAudioHandler.instance.onPause = () async {
         await ref.read(audioPlayerServiceProvider).pause();
       };
+      SpotifyAudioHandler.instance.onStop = () async {
+        await ref.read(audioPlayerServiceProvider).stop();
+      };
       SpotifyAudioHandler.instance.onSeek = (pos) async {
         await ref.read(audioPlayerServiceProvider).seek(pos);
       };
       SpotifyAudioHandler.instance.onToggleLike = () {
         ref.read(isLikedProvider.notifier).toggle();
       };
+      SpotifyAudioHandler.instance.onOpenDevices = () {
+        final ctx = MyApp.navigatorKey.currentContext;
+        if (ctx != null && ctx.mounted) {
+          ListeningOnModal.show(ctx);
+        }
+      };
     }
+
     _playerSub = service.player.playerStateStream.listen((playerState) {
       if (playerState.processingState == ProcessingState.completed && !_isAutoAdvancing) {
+        if (SleepTimerService().isEndOfTrack) {
+          SleepTimerService().consumeEndOfTrackPause();
+          return;
+        }
         _isAutoAdvancing = true;
-        _handleAutoAdvance().then((_) {
+        final ver = _queueVersion;
+        _handleAutoAdvance(ver).whenComplete(() {
           Future.delayed(const Duration(milliseconds: 600), () {
             _isAutoAdvancing = false;
           });
@@ -274,18 +305,21 @@ class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
     _crossfadeSub?.cancel();
     _crossfadeSub = service.player.positionStream.listen((pos) {
       final crossfadeSec = PlaybackEffectsService().crossfadeSeconds;
-      if (crossfadeSec <= 0 || _isAutoAdvancing) return;
+      if (crossfadeSec <= 0 || _isAutoAdvancing || !service.player.playing) return;
+      if (SleepTimerService().isEndOfTrack) return;
 
       final duration = service.player.duration;
       if (duration != null && duration > Duration(seconds: crossfadeSec + 5)) {
         final remaining = duration - pos;
-        if (remaining <= Duration(seconds: crossfadeSec) && remaining > Duration.zero) {
+        if (remaining <= Duration(seconds: crossfadeSec) && remaining > const Duration(milliseconds: 300)) {
           _isAutoAdvancing = true;
+          final ver = _queueVersion;
           PlaybackEffectsService().fadeOut(service.player, remaining).then((_) {
-            _handleAutoAdvance().then((_) {
-              Future.delayed(const Duration(milliseconds: 600), () {
-                _isAutoAdvancing = false;
-              });
+            if (ver != _queueVersion) return Future.value();
+            return _handleAutoAdvance(ver);
+          }).whenComplete(() {
+            Future.delayed(const Duration(milliseconds: 600), () {
+              _isAutoAdvancing = false;
             });
           });
         }
@@ -301,16 +335,20 @@ class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
   }
 
   void setQueue(List<TrackMetadata> newQueue, {int startIndex = 0, String sourceTitle = "Playlist"}) {
+    _queueVersion++;
+    _isAutoAdvancing = false;
     state = newQueue;
     _currentIndex = startIndex;
     _sourceTitle = sourceTitle;
     _userQueuedCount = 0;
-    if (newQueue.isNotEmpty && startIndex < newQueue.length) {
+    if (newQueue.isNotEmpty && startIndex >= 0 && startIndex < newQueue.length) {
       _playIndex(startIndex);
     }
   }
 
   Future<void> playSingleWithAutoplay(TrackMetadata track, {List<TrackMetadata>? initialRelated, String sourceTitle = "Song Radio"}) async {
+    final ver = ++_queueVersion;
+    _isAutoAdvancing = false;
     _currentIndex = 0;
     _sourceTitle = sourceTitle;
     _userQueuedCount = 0;
@@ -323,10 +361,13 @@ class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
 
     _playIndex(0);
 
-    // Asynchronously pre-fetch 8 related tracks for continuous radio autoplay
+    // Asynchronously pre-fetch 8 related tracks only if online & queue wasn't replaced
+    if (SubscriptionService.instance.isOffline) return;
     try {
       final searchEngine = ref.read(searchEngineServiceProvider);
       final artistTracks = await searchEngine.fetchArtistTopTracks(track.artist);
+      if (ver != _queueVersion) return;
+
       final additional = artistTracks
           .where((cand) =>
               cand.title.trim().toLowerCase() != track.title.trim().toLowerCase() &&
@@ -343,7 +384,7 @@ class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
               ))
           .toList();
 
-      if (additional.isNotEmpty) {
+      if (additional.isNotEmpty && ver == _queueVersion) {
         state = [...state, ...additional];
       }
     } catch (_) {}
@@ -351,26 +392,46 @@ class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
 
   void addToQueue(TrackMetadata track) {
     if (state.isEmpty) {
+      _queueVersion++;
       state = [track];
       _currentIndex = 0;
       _userQueuedCount = 0;
       _playIndex(0);
       return;
     }
-    // In Spotify, adding to queue places the track right after the current song or existing manual queue
-    final insertIdx = _currentIndex + 1 + _userQueuedCount;
+    final insertIdx = (_currentIndex + 1 + _userQueuedCount).clamp(0, state.length);
     final list = List<TrackMetadata>.from(state);
-    if (insertIdx <= list.length) {
-      list.insert(insertIdx, track);
-    } else {
-      list.add(track);
-    }
+    list.insert(insertIdx, track);
     _userQueuedCount++;
     state = list;
-    debugPrint("PlaybackQueueNotifier: Queued '${track.title}' at index $insertIdx (will play next!)");
   }
 
   void playNext(TrackMetadata track) => addToQueue(track);
+
+  void reorderUpcoming(int oldRelIndex, int newRelIndex) {
+    final start = _currentIndex + 1;
+    if (start >= state.length) return;
+    final absOld = start + oldRelIndex;
+    var absNew = start + newRelIndex;
+    if (absOld < start || absOld >= state.length) return;
+    final list = List<TrackMetadata>.from(state);
+    final item = list.removeAt(absOld);
+    if (absNew > absOld) absNew--;
+    absNew = absNew.clamp(start, list.length);
+    list.insert(absNew, item);
+    state = list;
+  }
+
+  void removeUpcomingAt(int relIndex) {
+    final absIdx = _currentIndex + 1 + relIndex;
+    if (absIdx < 0 || absIdx >= state.length) return;
+    final list = List<TrackMetadata>.from(state);
+    list.removeAt(absIdx);
+    if (relIndex < _userQueuedCount && _userQueuedCount > 0) {
+      _userQueuedCount--;
+    }
+    state = list;
+  }
 
   void playCurrent() {
     if (state.isNotEmpty && _currentIndex >= 0 && _currentIndex < state.length) {
@@ -380,15 +441,27 @@ class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
 
   void playIndex(int index) {
     if (index >= 0 && index < state.length) {
+      _queueVersion++;
+      final diff = index - _currentIndex;
+      if (diff > 0 && diff <= _userQueuedCount) {
+        _userQueuedCount -= diff;
+      } else {
+        _userQueuedCount = 0;
+      }
       _currentIndex = index;
-      if (_userQueuedCount > 0) _userQueuedCount--;
       _playIndex(index);
     }
   }
 
   void skipNext() {
     if (state.isEmpty) return;
-    if (_userQueuedCount > 0) _userQueuedCount--;
+    _queueVersion++;
+    if (_userQueuedCount > 0 && _currentIndex + 1 < state.length) {
+      _userQueuedCount--;
+      _currentIndex++;
+      _playIndex(_currentIndex);
+      return;
+    }
     final isShuffle = ref.read(isShuffleProvider);
     if (isShuffle && state.length > 1) {
       int nextIdx = _currentIndex;
@@ -406,36 +479,48 @@ class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
   void skipPrevious() {
     final service = ref.read(audioPlayerServiceProvider);
     final pos = service.player.position;
-    // Exact Spotify behavior: If > 3 seconds, replay track from 0:00
     if (pos.inSeconds > 3) {
       service.seek(Duration.zero);
       return;
     }
     if (state.isEmpty) return;
+    _queueVersion++;
     _currentIndex = (_currentIndex - 1 + state.length) % state.length;
     _playIndex(_currentIndex);
   }
 
   void clearQueue() {
     if (state.isEmpty) return;
-    final current = state[_currentIndex];
+    final safeIdx = _currentIndex.clamp(0, state.length - 1);
+    final current = state[safeIdx];
     state = [current];
     _currentIndex = 0;
     _userQueuedCount = 0;
   }
 
-  Future<void> _handleAutoAdvance() async {
+  Future<void> _handleAutoAdvance(int expectedVersion) async {
+    if (expectedVersion != _queueVersion) return;
     final repeatMode = ref.read(repeatModeProvider);
     final service = ref.read(audioPlayerServiceProvider);
 
     // 1. Repeat One
     if (repeatMode == SpotifyRepeatMode.one) {
+      PlaybackEffectsService().cancelActiveFade();
+      await PlaybackEffectsService().applyVolume(service.player);
       await service.seek(Duration.zero);
       await service.resume();
       return;
     }
 
     if (state.isEmpty) return;
+
+    // Prioritize manually queued tracks before shuffle
+    if (_userQueuedCount > 0 && _currentIndex < state.length - 1) {
+      _userQueuedCount--;
+      _currentIndex++;
+      _playIndex(_currentIndex);
+      return;
+    }
 
     final isShuffle = ref.read(isShuffleProvider);
     if (isShuffle && state.length > 1) {
@@ -452,7 +537,6 @@ class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
     // 2. Play next in playlist / queue
     if (_currentIndex < state.length - 1) {
       _currentIndex++;
-      if (_userQueuedCount > 0) _userQueuedCount--;
       _playIndex(_currentIndex);
       return;
     }
@@ -464,16 +548,20 @@ class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
       return;
     }
 
-    // 4. Autoplay recommendations so the music never stops
-    await _triggerAutoplay();
+    // 4. Autoplay recommendations only when online
+    if (SubscriptionService.instance.isOffline) {
+      return;
+    }
+    await _triggerAutoplay(expectedVersion);
   }
 
-  Future<void> _triggerAutoplay() async {
+  Future<void> _triggerAutoplay(int expectedVersion) async {
     final lastTrack = state.isNotEmpty ? state.last : null;
     if (lastTrack != null) {
       try {
         final searchEngine = ref.read(searchEngineServiceProvider);
         final artistTracks = await searchEngine.fetchArtistTopTracks(lastTrack.artist);
+        if (expectedVersion != _queueVersion) return;
         final candidates = artistTracks.where((cand) =>
           !state.any((existing) => existing.title.trim().toLowerCase() == cand.title.trim().toLowerCase())
         ).toList();
@@ -496,6 +584,7 @@ class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
         }
 
         final trending = await searchEngine.search("Bollywood Hits");
+        if (expectedVersion != _queueVersion) return;
         final trendingCandidates = trending.tracks.where((cand) =>
           !state.any((existing) => existing.title.trim().toLowerCase() == cand.title.trim().toLowerCase())
         ).toList();
@@ -519,19 +608,21 @@ class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
       } catch (_) {}
     }
 
-    _currentIndex = 0;
-    _playIndex(0);
+    // Do not infinitely restart failing song 0 offline
+    if (expectedVersion == _queueVersion && !SubscriptionService.instance.isOffline && state.length > 1) {
+      _currentIndex = 0;
+      _playIndex(0);
+    }
   }
 
   void _playIndex(int index) {
     if (index < 0 || index >= state.length) return;
 
-    // Hard Paywall Enforcement: Verify active subscription
     final sub = SubscriptionService.instance.currentSubscription;
     if (sub == null || !sub.isActive) {
       ref.read(audioPlayerServiceProvider).player.stop();
       final ctx = MyApp.navigatorKey.currentContext;
-      if (ctx != null) {
+      if (ctx != null && ctx.mounted) {
         SubscriptionPaywallModal.show(ctx, onSubscribed: () {
           _playIndex(index);
         });
@@ -562,7 +653,6 @@ class PlaybackQueueNotifier extends Notifier<List<TrackMetadata>> {
       directStreamUrl: track.directStreamUrl,
     );
 
-    // Send playback telemetry to Supabase so Admin App Live Feed radar sees this song being played
     SubscriptionService.instance.sendPlaybackTelemetry(
       trackTitle: track.title,
       artist: track.artist,
@@ -574,11 +664,17 @@ final playbackQueueProvider = NotifierProvider<PlaybackQueueNotifier, List<Track
 
 // Active Connected Device Provider (matching real hardware state)
 class ConnectedDeviceNotifier extends Notifier<String> {
+  StreamSubscription<AudioDeviceInfo>? _sub;
+
   @override
   String build() {
     final service = AudioDeviceService.instance;
-    service.deviceStream.listen((info) {
+    _sub?.cancel();
+    _sub = service.deviceStream.listen((info) {
       state = info.deviceName;
+    });
+    ref.onDispose(() {
+      _sub?.cancel();
     });
     service.refreshDeviceInfo().then((info) {
       state = info.deviceName;
@@ -610,7 +706,12 @@ class SleepTimerNotifier extends Notifier<int?> {
   Timer? _timer;
 
   @override
-  int? build() => null; // minutes remaining or null if inactive
+  int? build() {
+    ref.onDispose(() {
+      _timer?.cancel();
+    });
+    return null;
+  }
 
   void setTimerMinutes(int minutes) {
     _timer?.cancel();
@@ -641,7 +742,7 @@ class DownloadedPlaylistsNotifier extends Notifier<Set<String>> {
   @override
   Set<String> build() {
     _loadFromPrefs();
-    return {"Liked Songs"};
+    return <String>{};
   }
 
   Future<void> _loadFromPrefs() async {
@@ -649,23 +750,42 @@ class DownloadedPlaylistsNotifier extends Notifier<Set<String>> {
       final prefs = await SharedPreferences.getInstance();
       final list = prefs.getStringList(_prefKey) ?? prefs.getStringList(_legacyPrefKey);
       if (list != null) {
-        state = list.toSet();
+        // Keep only entries that actually have downloaded audio files on disk
+        if (DownloadManagerService.instance.currentState.completedDownloads.isEmpty) {
+          state = <String>{};
+        } else {
+          state = list.toSet();
+        }
       }
     } catch (_) {}
   }
 
-  Future<void> toggleDownload(String playlistTitle) async {
-    Set<String> newState;
-    if (state.contains(playlistTitle)) {
-      newState = {...state}..remove(playlistTitle);
+  Future<void> setDownloaded(String playlistTitle, bool downloaded) async {
+    final newState = {...state};
+    if (downloaded) {
+      newState.add(playlistTitle);
     } else {
-      newState = {...state, playlistTitle};
+      newState.remove(playlistTitle);
     }
     state = newState;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setStringList(_prefKey, newState.toList());
     } catch (_) {}
+  }
+
+  Future<void> rename(String oldTitle, String newTitle) async {
+    if (!state.contains(oldTitle)) return;
+    final newState = {...state}..remove(oldTitle)..add(newTitle);
+    state = newState;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_prefKey, newState.toList());
+    } catch (_) {}
+  }
+
+  Future<void> toggleDownload(String playlistTitle) async {
+    await setDownloaded(playlistTitle, !state.contains(playlistTitle));
   }
 }
 final downloadedPlaylistsProvider = NotifierProvider<DownloadedPlaylistsNotifier, Set<String>>(DownloadedPlaylistsNotifier.new);
@@ -730,7 +850,7 @@ class UserPlaylistsNotifier extends Notifier<List<Map<String, dynamic>>> {
     ref.read(currentUserProvider.notifier).addPlaylist(name, type: "artist", image: image);
   }
 
-  void addPlaylist(String name, {String type = "playlist", String? image, String? userName}) {
+  Future<void> addPlaylist(String name, {String type = "playlist", String? image, String? userName}) async {
     final owner = userName ?? "You";
     final newItem = {
       "title": name,
@@ -742,20 +862,30 @@ class UserPlaylistsNotifier extends Notifier<List<Map<String, dynamic>>> {
       "addedAt": DateTime.now().millisecondsSinceEpoch,
     };
     state = [...state, newItem];
-    ref.read(currentUserProvider.notifier).addPlaylist(name, type: type, image: image);
+    await ref.read(currentUserProvider.notifier).addPlaylist(name, type: type, image: image);
   }
 
-  void togglePin(String title) {
-    state = state.map((item) {
-      if (item["title"] == title) {
+  Future<void> togglePin(String title) async {
+    final clean = title.trim().toLowerCase();
+    final updatedPlaylists = state.map((item) {
+      if ((item["title"] as String? ?? '').trim().toLowerCase() == clean) {
         return {...item, "isPinned": !(item["isPinned"] == true)};
       }
       return item;
     }).toList();
+    state = updatedPlaylists;
+    await ref.read(userSessionServiceProvider).updateActiveAccount(playlists: updatedPlaylists);
+    ref.invalidate(currentUserProvider);
   }
 
-  void removeArtist(String name) {
-    state = state.where((item) => !(item["title"] == name && item["type"] == "artist")).toList();
+  Future<void> removeArtist(String name) async {
+    final clean = name.trim().toLowerCase();
+    final updatedPlaylists = state
+        .where((item) => !((item["title"] as String? ?? '').trim().toLowerCase() == clean && item["type"] == "artist"))
+        .toList();
+    state = updatedPlaylists;
+    await ref.read(userSessionServiceProvider).updateActiveAccount(playlists: updatedPlaylists);
+    ref.invalidate(currentUserProvider);
   }
 
   void deletePlaylist(String title) {

@@ -74,14 +74,15 @@ void main() {
     expect(service.isLoggedIn, isTrue);
   });
 
-  test('createAccount marks onboarding as complete and subsequent reopens remain logged in', () async {
+  test('createAccount marks onboarding as complete and password-verified re-login works', () async {
     final service = UserSessionService.instance;
     await service.init();
 
-    final user = await service.createAccount(
+    await service.createAccount(
       name: 'Rutuja',
       email: 'rutuja@example.com',
       phoneNumber: '+91 9876543210',
+      password: 'Password123!',
       favoriteArtists: ['Arijit Singh', 'The Weeknd', 'Taylor Swift'],
     );
 
@@ -90,13 +91,24 @@ void main() {
     expect(service.activeAccount?.phoneNumber, '+91 9876543210');
     expect(service.isLoggedIn, isTrue);
 
-    // Can log in via phone number
-    final phoneLoginSuccess = await service.login('9876543210');
+    // Reject empty or wrong password
+    final emptyPwLogin = await service.login('9876543210', '');
+    expect(emptyPwLogin, isFalse);
+
+    final wrongPwLogin = await service.login('9876543210', 'wrong');
+    expect(wrongPwLogin, isFalse);
+
+    // Valid password logs in cleanly
+    final phoneLoginSuccess = await service.login('9876543210', 'Password123!');
     expect(phoneLoginSuccess, isTrue);
     expect(service.activeAccount?.name, 'Rutuja');
 
-    // Logout resets onboarding flag
+    // Logout resets onboarding flag and stays logged out across init()
     await service.logout();
+    expect(service.hasCompletedOnboarding, isFalse);
+    expect(service.activeAccount, isNull);
+
+    await service.init();
     expect(service.hasCompletedOnboarding, isFalse);
     expect(service.activeAccount, isNull);
   });

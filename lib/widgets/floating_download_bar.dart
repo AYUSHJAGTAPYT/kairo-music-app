@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import '../services/download_manager_service.dart';
 import 'download_queue_modal.dart';
+import 'kairo_ui.dart';
 
 class FloatingDownloadBar extends StatelessWidget {
   const FloatingDownloadBar({super.key});
@@ -22,7 +24,10 @@ class FloatingDownloadBar extends StatelessWidget {
         final progressPct = (state.overallProgress * 100).toInt();
         final currentTrackPct = current != null ? (current.progress * 100).toInt() : progressPct;
 
-        return GestureDetector(
+        return PressableScale(
+          enableHaptic: true,
+          pressedScale: 0.98,
+          borderRadius: BorderRadius.circular(10),
           onTap: () => DownloadQueueModal.show(context),
           child: Container(
             margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -99,6 +104,7 @@ class FloatingDownloadBar extends StatelessWidget {
                                     color: Color(0xFF1ED760),
                                     fontSize: 11,
                                     fontWeight: FontWeight.bold,
+                                    fontFeatures: [FontFeature.tabularFigures()],
                                   ),
                                 ),
                               ),
@@ -120,19 +126,22 @@ class FloatingDownloadBar extends StatelessWidget {
 
                     // Queue Inspector Button
                     IconButton(
+                      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                       icon: const Icon(Icons.playlist_play_rounded, color: Colors.white70, size: 22),
                       tooltip: 'View Download Queue',
                       onPressed: () => DownloadQueueModal.show(context),
-                      visualDensity: VisualDensity.compact,
                       padding: EdgeInsets.zero,
                     ),
 
                     // Cancel All Button
                     IconButton(
+                      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                       icon: const Icon(Icons.close_rounded, color: Colors.white54, size: 18),
                       tooltip: 'Cancel Downloads',
-                      onPressed: () => DownloadManagerService.instance.cancelAll(),
-                      visualDensity: VisualDensity.compact,
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        DownloadManagerService.instance.cancelAll();
+                      },
                       padding: EdgeInsets.zero,
                     ),
                   ],

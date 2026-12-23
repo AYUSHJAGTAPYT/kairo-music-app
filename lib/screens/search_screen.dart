@@ -8,6 +8,7 @@ import '../providers/user_session_provider.dart';
 import '../services/search_service.dart';
 import '../services/audio_player_service.dart';
 import '../services/recent_search_service.dart';
+import '../widgets/kairo_ui.dart';
 import '../widgets/track_control_modal.dart';
 import 'now_playing_screen.dart';
 import 'profile_screen.dart';
@@ -25,6 +26,7 @@ class SearchScreen extends ConsumerStatefulWidget {
 
 class _SearchScreenState extends ConsumerState<SearchScreen> {
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
   final FocusNode _focusNode = FocusNode();
   Timer? _debounceTimer;
 
@@ -36,6 +38,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   @override
   void initState() {
     super.initState();
+    KairoNavActions.registerTabReselect(1, _onTabReselect);
     RecentSearchService.instance.init().then((_) {
       if (mounted) {
         setState(() {
@@ -45,11 +48,26 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     });
     RecentSearchService.instance.recentsNotifier.addListener(_onRecentsChanged);
 
-    _focusNode.addListener(() {
-      setState(() {
-        _isFocused = _focusNode.hasFocus;
-      });
-    });
+    _focusNode.addListener(_onFocusChanged);
+  }
+
+  void _onFocusChanged() {
+    if (!mounted) return;
+    final focused = _focusNode.hasFocus;
+    if (focused != _isFocused) {
+      setState(() => _isFocused = focused);
+    }
+  }
+
+  void _onTabReselect() {
+    if (_scrollController.hasClients) {
+      _scrollController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
+    }
+    _focusNode.requestFocus();
   }
 
   void _onRecentsChanged() {
@@ -62,8 +80,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
   @override
   void dispose() {
+    KairoNavActions.unregisterTabReselect(1);
     RecentSearchService.instance.recentsNotifier.removeListener(_onRecentsChanged);
+    _focusNode.removeListener(_onFocusChanged);
     _debounceTimer?.cancel();
+    _scrollController.dispose();
     _searchController.dispose();
     _focusNode.dispose();
     super.dispose();
@@ -135,6 +156,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             subtitle: item.subtitle,
             coverImage: "assets/liked-tracks.jpg",
             coverUrl: item.artworkUrl,
+            isAlbum: item.type == 'album',
+            artistName: item.artist,
           ),
         ),
       );
@@ -158,6 +181,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   void _onSearchChanged(String value) {
     _debounceTimer?.cancel();
     _debounceTimer = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
       final trimmed = value.trim();
       setState(() {
         _currentQuery = trimmed;
@@ -166,6 +190,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   }
 
   void _executeSearch(String query) {
+    _debounceTimer?.cancel();
     HapticFeedback.selectionClick();
     _searchController.text = query;
     _searchController.selection = TextSelection.fromPosition(TextPosition(offset: query.length));
@@ -176,6 +201,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   }
 
   void _clearSearch() {
+    _debounceTimer?.cancel();
     _searchController.clear();
     setState(() {
       _currentQuery = "";
@@ -224,11 +250,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final bool showSearchFocus = _isFocused || isSearching;
     final userAsync = ref.watch(currentUserProvider);
     final user = userAsync.value;
-    final rawName = user?.name ?? 'Kairo User';
-    final cleanName = rawName.toLowerCase().contains('spotify') ? 'Kairo User' : rawName;
-    final initial = (user?.avatarInitial != null && user!.avatarInitial != 'S')
-        ? user.avatarInitial
-        : (cleanName.isNotEmpty && cleanName[0].toUpperCase() != 'S' ? cleanName[0].toUpperCase() : 'K');
+    final cleanName = AppTheme.sanitizeDisplayName(user?.name, fallback: 'Kairo User');
+    final initial = AppTheme.safeInitial(cleanName, existingInitial: user?.avatarInitial);
     final avatarColor = Color(user?.avatarColorValue ?? 0xFFA855F7);
     final strings = ref.watch(appStringsProvider);
 
@@ -236,38 +259,47 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       backgroundColor: AppTheme.background,
       body: SafeArea(
         child: CustomScrollView(
+          controller: _scrollController,
           physics: const BouncingScrollPhysics(),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           slivers: [
-            // Top Bar: Profile avatar, Search title, and Camera icon
+            // Top Bar: Profile avatar, Search title
             if (!showSearchFocus)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                  padding: const EdgeInsets.fromLTRB(12, 12, 16, 12),
                   child: Row(
                     children: [
-                      GestureDetector(
+                      PressableScale(
+                        enableHaptic: true,
                         onTap: () {
                           Navigator.push(
                             context,
                             MaterialPageRoute(builder: (context) => const ProfileScreen()),
                           );
                         },
-                        child: Container(
-                          width: 34,
-                          height: 34,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: avatarColor,
-                          ),
+                        child: SizedBox(
+                          width: 44,
+                          height: 44,
                           child: Center(
-                            child: Text(
-                              initial,
-                              style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                            child: Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: avatarColor,
+                              ),
+                              child: Center(
+                                child: Text(
+                                  initial,
+                                  style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                      const SizedBox(width: 14),
+                      const SizedBox(width: 8),
                       Text(
                         strings.navSearch,
                         style: const TextStyle(
@@ -280,6 +312,16 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       ),
                     ],
                   ),
+                ),
+              ),
+
+            if (SubscriptionService.instance.isOffline)
+              SliverToBoxAdapter(
+                child: KairoOfflineBanner(
+                  onViewDownloads: () {
+                    KairoNavActions.setLibraryFilter?.call('Downloaded');
+                    KairoNavActions.switchTab?.call(2);
+                  },
                 ),
               ),
 
@@ -351,6 +393,63 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
                   return searchAsync.when(
                     data: (results) {
+                      final bool offlineErr = results.isEmpty &&
+                          (results.hadNetworkError || SubscriptionService.instance.isOffline);
+                      if (offlineErr) {
+                        return SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: Center(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 28),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Icon(Icons.wifi_off_rounded, size: 60, color: Colors.white30),
+                                  const SizedBox(height: 16),
+                                  const Text(
+                                    "You're offline",
+                                    style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold, fontFamily: 'Montserrat'),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  const Text(
+                                    "Connect to the internet to search, or play your downloaded songs offline.",
+                                    style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
+                                    textAlign: TextAlign.center,
+                                  ),
+                                  const SizedBox(height: 20),
+                                  Wrap(
+                                    spacing: 10,
+                                    children: [
+                                      ElevatedButton(
+                                        onPressed: () => ref.invalidate(searchResultsProvider(_currentQuery)),
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: Colors.white,
+                                          foregroundColor: Colors.black,
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                                        ),
+                                        child: const Text("Retry", style: TextStyle(fontWeight: FontWeight.bold)),
+                                      ),
+                                      OutlinedButton(
+                                        onPressed: () {
+                                          KairoNavActions.setLibraryFilter?.call('Downloaded');
+                                          KairoNavActions.switchTab?.call(2);
+                                        },
+                                        style: OutlinedButton.styleFrom(
+                                          side: const BorderSide(color: Colors.white30),
+                                          foregroundColor: Colors.white,
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                                        ),
+                                        child: const Text("Downloaded"),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      }
+
                       if (results.isEmpty) {
                         return const SliverFillRemaining(
                           hasScrollBody: false,
@@ -375,13 +474,48 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         );
                       }
 
+                      final bool noMatchForActiveTab =
+                          (_activeFilter == "Songs" && results.tracks.isEmpty) ||
+                          (_activeFilter == "Artists" && results.artists.isEmpty) ||
+                          (_activeFilter == "Albums" && results.albums.isEmpty);
+
+                      if (noMatchForActiveTab) {
+                        return SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: Center(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(Icons.filter_list_off, size: 48, color: Colors.white30),
+                                const SizedBox(height: 12),
+                                Text(
+                                  'No $_activeFilter found for "$_currentQuery"',
+                                  style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 12),
+                                OutlinedButton(
+                                  onPressed: () => setState(() => _activeFilter = "All"),
+                                  style: OutlinedButton.styleFrom(
+                                    side: const BorderSide(color: Colors.white30),
+                                    foregroundColor: Colors.white,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                                  ),
+                                  child: const Text("Show All Results"),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }
+
                       return SliverList(
                         delegate: SliverChildListDelegate([
                           // 1. Top Result Card (if on All or Songs)
                           if ((_activeFilter == "All" || _activeFilter == "Songs") && results.topResult != null) ...[
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                              child: const Text(
+                            const Padding(
+                              padding: EdgeInsets.fromLTRB(16, 12, 16, 8),
+                              child: Text(
                                 "Top result",
                                 style: TextStyle(
                                   color: Colors.white,
@@ -396,10 +530,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                           ],
 
                           // 2. Songs Section
-                          if (_activeFilter == "All" || _activeFilter == "Songs") ...[
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                              child: const Text(
+                          if ((_activeFilter == "All" || _activeFilter == "Songs") && results.tracks.isNotEmpty) ...[
+                            const Padding(
+                              padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
+                              child: Text(
                                 "Songs",
                                 style: TextStyle(
                                   color: Colors.white,
@@ -417,9 +551,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
                           // 3. Artists Section
                           if ((_activeFilter == "All" || _activeFilter == "Artists") && results.artists.isNotEmpty) ...[
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                              child: const Text(
+                            const Padding(
+                              padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
+                              child: Text(
                                 "Artists",
                                 style: TextStyle(
                                   color: Colors.white,
@@ -435,9 +569,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
                           // 4. Albums Section
                           if ((_activeFilter == "All" || _activeFilter == "Albums") && results.albums.isNotEmpty) ...[
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                              child: const Text(
+                            const Padding(
+                              padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
+                              child: Text(
                                 "Albums",
                                 style: TextStyle(
                                   color: Colors.white,
@@ -455,30 +589,38 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         ]),
                       );
                     },
-                    loading: () => const SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            CircularProgressIndicator(color: Color(0xFF1ED760)),
-                            SizedBox(height: 16),
-                            Text(
-                              "Searching...",
-                              style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
-                            ),
-                          ],
-                        ),
+                    loading: () => const SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.only(top: 12),
+                        child: KairoTrackSkeletonList(itemCount: 8),
                       ),
                     ),
-                    error: (err, stack) => SliverFillRemaining(
+                    error: (_, _) => SliverFillRemaining(
                       hasScrollBody: false,
                       child: Center(
                         child: Padding(
                           padding: const EdgeInsets.all(24.0),
-                          child: Text(
-                            "Search error: $err",
-                            style: const TextStyle(color: Colors.redAccent),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.cloud_off_rounded, size: 48, color: Colors.white30),
+                              const SizedBox(height: 12),
+                              const Text(
+                                "Couldn't load search results right now.",
+                                style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
+                                textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: 14),
+                              ElevatedButton(
+                                onPressed: () => ref.invalidate(searchResultsProvider(_currentQuery)),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.white,
+                                  foregroundColor: Colors.black,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                                ),
+                                child: const Text("Try Again", style: TextStyle(fontWeight: FontWeight.bold)),
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -567,9 +709,41 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 ),
               ],
             ] else ...[
-              // Default Unfocused State: "Browse all" Categories Grid matching UI Kit Search.png
+              // Default Unfocused State: "Your top genres" & "Browse all" Grid matching Search.png
+              const SliverPadding(
+                padding: EdgeInsets.fromLTRB(16, 12, 16, 8),
+                sliver: SliverToBoxAdapter(
+                  child: Text(
+                    "Your top genres",
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      fontFamily: 'Montserrat',
+                    ),
+                  ),
+                ),
+              ),
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                sliver: SliverGrid(
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    childAspectRatio: 1.70,
+                    crossAxisSpacing: 12,
+                    mainAxisSpacing: 12,
+                  ),
+                  delegate: SliverChildListDelegate([
+                    _buildCategoryCard("Bollywood", const Color(0xFFE8115B), "assets/covers/bollywood_dance.jpg"),
+                    _buildCategoryCard("Punjabi", const Color(0xFFE13300), "assets/covers/artist_bpraak.png"),
+                    _buildCategoryCard("Home of\nI-Pop", const Color(0xFF2D46B9), "assets/covers/ipop_icons.jpg"),
+                    _buildCategoryCard("Charts & Hits", const Color(0xFF006450), "assets/covers/gym_hindi.jpg"),
+                  ]),
+                ),
+              ),
+
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                 sliver: SliverToBoxAdapter(
                   child: Text(
                     strings.browseAll,
@@ -584,7 +758,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               ),
 
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                 sliver: SliverGrid(
                   gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: 2,
@@ -594,12 +768,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   ),
                   delegate: SliverChildListDelegate([
                     _buildCategoryCard("Music", const Color(0xFFDC148C), "assets/liked-tracks.jpg"),
-                    _buildCategoryCard("Charts & Hits", const Color(0xFF006450), "assets/covers/gym_hindi.jpg"),
                     _buildCategoryCard("Live Events", const Color(0xFF8400E7), "assets/covers/bollywood_dance.jpg"),
-                    _buildCategoryCard("Home of\nI-Pop", const Color(0xFF2D46B9), "assets/covers/ipop_icons.jpg"),
                     _buildCategoryCard("Made For\nYou", const Color(0xFF8C67AB), "assets/covers/illuminati.jpg"),
-                    _buildCategoryCard("Bollywood", const Color(0xFFE8115B), "assets/covers/bollywood_dance.jpg"),
-                    _buildCategoryCard("Punjabi", const Color(0xFFE13300), "assets/covers/artist_bpraak.png"),
                     _buildCategoryCard("Workout", const Color(0xFF7358FF), "assets/covers/gym_power.jpg"),
                     _buildCategoryCard("Phonk", const Color(0xFFB02897), "assets/covers/brazilian_phonk.jpg"),
                     _buildCategoryCard("Chill", const Color(0xFF437B85), "assets/covers/kohram.jpg"),
@@ -653,19 +823,24 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   Widget _buildTopResultCard(SearchTrack track, {List<SearchTrack>? allTracks}) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16.0),
-      child: GestureDetector(
+      child: PressableScale(
+        enableHaptic: true,
+        pressedScale: 0.97,
+        borderRadius: BorderRadius.circular(8),
         onTap: () => _playTrack(track, index: 0, allTracks: allTracks),
         child: Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: const Color(0xFF1E1E1E),
+            color: AppTheme.surfaceCard,
             borderRadius: BorderRadius.circular(8),
           ),
           child: Row(
             children: [
-              ClipRRect(
+              KairoArtworkImage(
+                networkUrl: track.artworkUrl,
+                width: 76,
+                height: 76,
                 borderRadius: BorderRadius.circular(4),
-                child: _buildArtwork(track.artworkUrl, size: 76),
               ),
               const SizedBox(width: 16),
               Expanded(
@@ -698,7 +873,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 height: 44,
                 decoration: const BoxDecoration(
                   shape: BoxShape.circle,
-                  color: Color(0xFF1ED760),
+                  color: AppTheme.vividGreen,
                 ),
                 child: const Center(
                   child: Icon(Icons.play_arrow, color: Colors.black, size: 28),
@@ -714,7 +889,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   // Authentic Spotify Recents Item Tile matching user screenshot
   Widget _buildRecentItemTile(RecentSearchItem item) {
     final sessionService = ref.watch(userSessionServiceProvider);
-    final isSaved = sessionService.isTrackLiked(item.title);
+    final isSong = item.type == 'song';
+    final isSaved = isSong ? sessionService.isTrackLiked(item.title, artist: item.artist) : false;
 
     return InkWell(
       onTap: () => _handleRecentTap(item),
@@ -722,18 +898,16 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
         child: Row(
           children: [
-            // Thumbnail
-            ClipRRect(
-              borderRadius: BorderRadius.circular(item.type == 'artist' ? 25 : 4),
-              child: SizedBox(
-                width: 50,
-                height: 50,
-                child: _buildArtwork(item.artworkUrl, size: 50),
-              ),
+            KairoArtworkImage(
+              networkUrl: item.artworkUrl,
+              width: 50,
+              height: 50,
+              shape: item.type == 'artist' ? BoxShape.circle : BoxShape.rectangle,
+              borderRadius: BorderRadius.circular(4),
+              fallbackIcon: item.type == 'artist' ? Icons.person : Icons.music_note,
             ),
             const SizedBox(width: 14),
 
-            // Title & Subtitle with Explicit badge
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -789,43 +963,47 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               ),
             ),
 
-            // Save / Liked Toggle Button (+) or Green (✔)
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () async {
-                HapticFeedback.lightImpact();
-                final nowLiked = await sessionService.toggleLikeTrack(
-                  title: item.title,
-                  artist: item.artist ?? item.subtitle,
-                  artworkUrl: item.artworkUrl,
-                  previewUrl: item.previewUrl,
-                  fullStreamUrl: item.directStreamUrl,
-                );
-                if (mounted) {
-                  setState(() {});
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        nowLiked ? "Added to Liked Songs" : "Removed from Liked Songs",
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      backgroundColor: const Color(0xFF282828),
-                      duration: const Duration(seconds: 2),
-                      behavior: SnackBarBehavior.floating,
-                    ),
+            if (isSong) ...[
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () async {
+                  HapticFeedback.lightImpact();
+                  final nowLiked = await sessionService.toggleLikeTrack(
+                    title: item.title,
+                    artist: item.artist ?? item.subtitle.replaceFirst('Song • ', ''),
+                    artworkUrl: item.artworkUrl,
+                    previewUrl: item.previewUrl,
+                    fullStreamUrl: item.directStreamUrl,
                   );
-                }
-              },
-              child: Padding(
-                padding: const EdgeInsets.all(8.0),
-                child: Icon(
-                  isSaved ? Icons.check_circle : Icons.add_circle_outline,
-                  color: isSaved ? const Color(0xFF1DB954) : const Color(0xFFB3B3B3),
-                  size: 22,
+                  ref.invalidate(currentUserProvider);
+                  if (mounted) {
+                    setState(() {});
+                    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          nowLiked ? "Added to Liked Songs" : "Removed from Liked Songs",
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        backgroundColor: const Color(0xFF282828),
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
+                  }
+                },
+                child: SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Center(
+                    child: Icon(
+                      isSaved ? Icons.check_circle : Icons.add_circle_outline,
+                      color: isSaved ? const Color(0xFF1DB954) : const Color(0xFFB3B3B3),
+                      size: 22,
+                    ),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 4),
+            ],
 
             // Remove '✕' from Recents
             GestureDetector(
@@ -834,12 +1012,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 HapticFeedback.selectionClick();
                 _removeRecentItem(item.id);
               },
-              child: const Padding(
-                padding: EdgeInsets.all(8.0),
-                child: Icon(
-                  Icons.close,
-                  color: Color(0xFF888888),
-                  size: 20,
+              child: const SizedBox(
+                width: 44,
+                height: 44,
+                child: Center(
+                  child: Icon(
+                    Icons.close,
+                    color: Color(0xFF888888),
+                    size: 20,
+                  ),
                 ),
               ),
             ),
@@ -853,9 +1034,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   Widget _buildSongTile(SearchTrack track, {int? index, List<SearchTrack>? allTracks}) {
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-      leading: ClipRRect(
+      leading: KairoArtworkImage(
+        networkUrl: track.artworkUrl,
+        width: 48,
+        height: 48,
         borderRadius: BorderRadius.circular(4),
-        child: _buildArtwork(track.artworkUrl, size: 48),
       ),
       title: Text(
         track.title,
@@ -870,6 +1053,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         overflow: TextOverflow.ellipsis,
       ),
       trailing: IconButton(
+        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
         icon: const Icon(Icons.more_horiz, color: Colors.white54),
         onPressed: () {
           TrackControlModal.show(
@@ -897,9 +1081,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   Widget _buildArtistTile(SearchArtist artist) {
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-      leading: ClipRRect(
-        borderRadius: BorderRadius.circular(24),
-        child: _buildArtwork(artist.artworkUrl, size: 48),
+      leading: KairoArtworkImage(
+        networkUrl: artist.artworkUrl,
+        width: 48,
+        height: 48,
+        shape: BoxShape.circle,
+        fallbackIcon: Icons.person,
       ),
       title: Text(
         artist.name,
@@ -932,9 +1119,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   Widget _buildAlbumTile(SearchAlbum album) {
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-      leading: ClipRRect(
+      leading: KairoArtworkImage(
+        networkUrl: album.artworkUrl,
+        width: 48,
+        height: 48,
         borderRadius: BorderRadius.circular(4),
-        child: _buildArtwork(album.artworkUrl, size: 48),
       ),
       title: Text(
         album.title,
@@ -967,32 +1156,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     );
   }
 
-  Widget _buildArtwork(String url, {required double size}) {
-    if (url.startsWith('http')) {
-      return Image.network(
-        url,
-        width: size,
-        height: size,
-        fit: BoxFit.cover,
-        errorBuilder: (context, error, stackTrace) => Container(
-          width: size,
-          height: size,
-          color: const Color(0xFF282828),
-          child: const Icon(Icons.music_note, color: Colors.white54),
-        ),
-      );
-    }
-    return Container(
-      width: size,
-      height: size,
-      color: const Color(0xFF282828),
-      child: const Icon(Icons.music_note, color: Colors.white54),
-    );
-  }
-
   // Category card in Browse all
   Widget _buildCategoryCard(String title, Color bgColor, String imageAsset) {
-    return GestureDetector(
+    return PressableScale(
+      enableHaptic: true,
+      pressedScale: 0.96,
+      borderRadius: BorderRadius.circular(6),
       onTap: () => _executeSearch(title.replaceAll("\n", " ")),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(6),
@@ -1043,50 +1212,60 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   }
 
   Widget _buildVideoStoryCard(String tag, String imageAsset) {
-    return Container(
-      width: 140,
-      margin: const EdgeInsets.only(right: 12),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
-        color: const Color(0xFF242424),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(8),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Image.asset(imageAsset, fit: BoxFit.cover),
-            Container(
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Colors.transparent, Colors.black87],
-                  stops: [0.5, 1.0],
+    return PressableScale(
+      enableHaptic: true,
+      pressedScale: 0.96,
+      borderRadius: BorderRadius.circular(8),
+      onTap: () => _executeSearch(tag.replaceAll('#', '').trim()),
+      child: Container(
+        width: 140,
+        margin: const EdgeInsets.only(right: 12),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          color: const Color(0xFF242424),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Image.asset(
+                imageAsset,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => Container(color: const Color(0xFF282828)),
+              ),
+              Container(
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Colors.transparent, Colors.black87],
+                    stops: [0.5, 1.0],
+                  ),
                 ),
               ),
-            ),
-            Positioned(
-              bottom: 12,
-              left: 10,
-              right: 10,
-              child: Text(
-                tag,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 14,
+              Positioned(
+                bottom: 12,
+                left: 10,
+                right: 10,
+                child: Text(
+                  tag,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-// Persistent Header Search Delegate matching modern Spotify screenshot
+// Persistent Header Search Delegate matching UI Kit Search.png & active focus state
 class _SearchBoxHeaderDelegate extends SliverPersistentHeaderDelegate {
   final TextEditingController controller;
   final FocusNode focusNode;
@@ -1110,9 +1289,13 @@ class _SearchBoxHeaderDelegate extends SliverPersistentHeaderDelegate {
 
   @override
   Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
+    final bgColor = isFocused ? const Color(0xFF242424) : Colors.white;
+    final fgColor = isFocused ? Colors.white : const Color(0xFF121212);
+    final hintColor = isFocused ? const Color(0xFF888888) : const Color(0xFF535353);
+
     return Container(
       color: AppTheme.background,
-      padding: EdgeInsets.fromLTRB(isFocused ? 6 : 16, 6, 16, 8),
+      padding: EdgeInsets.fromLTRB(isFocused ? 4 : 16, 6, 16, 8),
       child: Row(
         children: [
           if (isFocused) ...[
@@ -1120,23 +1303,24 @@ class _SearchBoxHeaderDelegate extends SliverPersistentHeaderDelegate {
               icon: const Icon(Icons.arrow_back, color: Colors.white, size: 24),
               splashRadius: 22,
               padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
               onPressed: onBack,
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 2),
           ],
           Expanded(
-            child: Container(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
               height: 46,
               decoration: BoxDecoration(
-                color: const Color(0xFF242424),
+                color: bgColor,
                 borderRadius: BorderRadius.circular(8),
               ),
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Row(
                 children: [
                   if (!isFocused) ...[
-                    const Icon(Icons.search, color: Color(0xFFB3B3B3), size: 22),
+                    Icon(Icons.search, color: fgColor, size: 22),
                     const SizedBox(width: 8),
                   ],
                   Expanded(
@@ -1147,8 +1331,8 @@ class _SearchBoxHeaderDelegate extends SliverPersistentHeaderDelegate {
                       enableSuggestions: false,
                       cursorColor: const Color(0xFF1DB954),
                       textInputAction: TextInputAction.search,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: fgColor,
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
                         fontFamily: 'Montserrat',
@@ -1160,10 +1344,10 @@ class _SearchBoxHeaderDelegate extends SliverPersistentHeaderDelegate {
                       },
                       decoration: InputDecoration(
                         hintText: hintText,
-                        hintStyle: const TextStyle(
-                          color: Color(0xFF888888),
+                        hintStyle: TextStyle(
+                          color: hintColor,
                           fontSize: 14,
-                          fontWeight: FontWeight.w500,
+                          fontWeight: FontWeight.w600,
                         ),
                         border: InputBorder.none,
                         isDense: true,
@@ -1181,9 +1365,12 @@ class _SearchBoxHeaderDelegate extends SliverPersistentHeaderDelegate {
                           HapticFeedback.selectionClick();
                           onClear();
                         },
-                        child: const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-                          child: Icon(Icons.close, color: Colors.white70, size: 20),
+                        child: SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: Center(
+                            child: Icon(Icons.close, color: isFocused ? Colors.white70 : const Color(0xFF121212), size: 20),
+                          ),
                         ),
                       );
                     },
@@ -1205,6 +1392,9 @@ class _SearchBoxHeaderDelegate extends SliverPersistentHeaderDelegate {
 
   @override
   bool shouldRebuild(covariant _SearchBoxHeaderDelegate oldDelegate) {
-    return true;
+    return isFocused != oldDelegate.isFocused ||
+        hintText != oldDelegate.hintText ||
+        controller != oldDelegate.controller ||
+        focusNode != oldDelegate.focusNode;
   }
 }

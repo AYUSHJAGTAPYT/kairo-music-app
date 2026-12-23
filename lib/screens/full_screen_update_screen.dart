@@ -246,6 +246,7 @@ class _FullScreenUpdateScreenState extends State<FullScreenUpdateScreen> {
                               color: Color(0xFF1ED760),
                               fontSize: 13,
                               fontWeight: FontWeight.bold,
+                              fontFeatures: [FontFeature.tabularFigures()],
                             ),
                           ),
                         ],

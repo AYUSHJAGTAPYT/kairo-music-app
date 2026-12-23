@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'subscription_service.dart';
+import 'audio_player_service.dart';
 
 class JamMember {
   final String id;
@@ -188,10 +189,12 @@ class JamService {
   JamSession? _currentSession;
   final _sessionController = StreamController<JamSession?>.broadcast();
   Timer? _syncTimer;
+  int _sessionGen = 0;
 
   Stream<JamSession?> get sessionStream => _sessionController.stream;
   JamSession? get currentSession => _currentSession;
   bool get isInJam => _currentSession != null;
+  bool get canControlPlayback => _currentSession != null && (_currentSession!.isHost || _currentSession!.allowGuestControl);
 
   static const List<Color> _avatarColors = [
     Color(0xFF1ED760), // Spotify Green
@@ -227,61 +230,79 @@ class JamService {
     }
   }
 
-  /// Starts a real live Jam session synced across Supabase
+  /// Starts a real live Jam session synced across Supabase (rejects offline starts cleanly)
   Future<JamSession> startJam({
     required String hostName,
     required String hostDeviceId,
     String? hostPhone,
     Map<String, dynamic>? initialTrack,
   }) async {
-    final rand = Random();
-    final codeNum = 1000 + rand.nextInt(9000);
-    final jamCode = 'JAM-$codeNum';
+    final rand = Random.secure();
+    final safeHost = hostName.trim().isNotEmpty ? hostName.trim() : 'You (Host)';
 
     final hostMember = JamMember(
       id: 'host-$hostDeviceId',
-      name: hostName.isNotEmpty ? hostName : 'You (Host)',
+      name: safeHost,
       phone: hostPhone ?? '',
       avatarColor: const Color(0xFF1ED760),
       isHost: true,
       joinedAt: DateTime.now(),
     );
 
-    // Initial tracks: Only the track currently playing (if any) - ZERO FAKE DATA!
-    final initialTracks = <JamTrack>[];
+    JamTrack? current;
+    final initialQueue = <JamTrack>[];
     if (initialTrack != null && initialTrack.isNotEmpty) {
-      initialTracks.add(JamTrack(
+      current = JamTrack(
         id: initialTrack['id']?.toString() ?? 'init-1',
         title: initialTrack['title']?.toString() ?? '',
         artist: initialTrack['artist']?.toString() ?? '',
         artworkUrl: initialTrack['artworkUrl']?.toString() ?? '',
         audioUrl: initialTrack['audioUrl']?.toString() ?? initialTrack['fullStreamUrl']?.toString(),
-        addedBy: hostName,
+        addedBy: safeHost,
         contributorColor: const Color(0xFF1ED760),
-      ));
+      );
+      // Do NOT duplicate currentTrack in upcoming queue so "Next" advances cleanly
     }
 
-    final newSession = JamSession(
+    String jamCode = 'JAM-${1000 + rand.nextInt(9000)}';
+    JamSession newSession = JamSession(
       code: jamCode,
-      hostName: hostName,
+      hostName: safeHost,
       hostDeviceId: hostDeviceId,
       hostPhone: hostPhone ?? '',
       isHost: true,
       members: [hostMember],
-      queue: initialTracks,
-      currentTrack: initialTracks.isNotEmpty ? initialTracks.first : null,
+      queue: initialQueue,
+      currentTrack: current,
       isPlaying: true,
       allowGuestControl: true,
       startedAt: DateTime.now(),
     );
 
+    // Push atomically with conflict check so active Jam sessions cannot collide/overwrite
+    bool pushed = false;
+    for (int attempt = 0; attempt < 5; attempt++) {
+      final res = await _pushToSupabase(newSession);
+      if (res == 201 || res == 200) {
+        pushed = true;
+        break;
+      }
+      if (res == 409) {
+        jamCode = 'JAM-${1000 + rand.nextInt(9000)}';
+        newSession = newSession.copyWith(code: jamCode);
+        continue;
+      }
+      throw Exception('Unable to start live Jam. Please check your internet connection.');
+    }
+    if (!pushed) {
+      throw Exception('Could not reserve a unique Jam code. Please try again.');
+    }
+
+    _sessionGen++;
     _currentSession = newSession;
     _sessionController.add(_currentSession);
     await _persist();
     _startAutoSync();
-
-    // Push new Jam to Supabase jam_sessions
-    _pushToSupabase(newSession);
 
     return newSession;
   }
@@ -301,7 +322,7 @@ class JamService {
 
     final url = Uri.parse(
       '${SubscriptionService.kSupabaseUrl}/rest/v1/jam_sessions'
-      '?code=eq.$cleanCode&is_active=eq.true&limit=1',
+      '?code=eq.${Uri.encodeQueryComponent(cleanCode)}&is_active=eq.true&limit=1',
     );
 
     final resp = await http.get(url, headers: _supabaseHeaders).timeout(const Duration(seconds: 6));
@@ -317,11 +338,10 @@ class JamService {
     final remoteData = list.first as Map<String, dynamic>;
     final sessionFromDb = _parseSupabaseRow(remoteData, isHost: false);
 
-    // Add this device as a member if not already present
     final color = avatarColor ?? _avatarColors[Random().nextInt(_avatarColors.length)];
     final myMember = JamMember(
       id: memberDeviceId,
-      name: memberName.isNotEmpty ? memberName : 'Friend',
+      name: memberName.trim().isNotEmpty ? memberName.trim() : 'Friend',
       phone: memberPhone ?? '',
       avatarColor: color,
       isHost: false,
@@ -341,24 +361,29 @@ class JamService {
       isHost: false,
     );
 
+    _sessionGen++;
     _currentSession = joinedSession;
     _sessionController.add(_currentSession);
     await _persist();
     _startAutoSync();
 
-    // Update members list in Supabase
-    _patchMembersInSupabase(cleanCode, updatedMembers);
+    await _patchMembersInSupabase(cleanCode, updatedMembers);
+
+    // Sync guest audio playback immediately if Jam has a track
+    if (joinedSession.currentTrack != null && joinedSession.isPlaying) {
+      _syncLocalPlayer(null, joinedSession);
+    }
 
     return joinedSession;
   }
 
-  /// Searches real registered Kairo users in Supabase by name or phone
+  /// Searches real registered Kairo users in Supabase by name or phone (sanitized against PostgREST filter injection)
   Future<List<Map<String, dynamic>>> searchRegisteredUsers(String query) async {
-    final clean = query.trim();
+    final clean = query.trim().replaceAll(RegExp(r'[,()*\\]'), '');
     if (clean.isEmpty) return [];
 
     try {
-      final encoded = Uri.encodeComponent(clean);
+      final encoded = Uri.encodeQueryComponent(clean);
       final url = Uri.parse(
         '${SubscriptionService.kSupabaseUrl}/rest/v1/user_accounts'
         '?select=id,name,phone_number,avatar_color,avatar_initial,favorite_artists'
@@ -369,7 +394,7 @@ class JamService {
       final resp = await http.get(url, headers: _supabaseHeaders).timeout(const Duration(seconds: 4));
       if (resp.statusCode == 200) {
         final list = jsonDecode(resp.body) as List<dynamic>? ?? [];
-        return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
       }
     } catch (e) {
       debugPrint('[JamService] User search error: $e');
@@ -380,24 +405,27 @@ class JamService {
   /// Adds a verified participant to the current Jam
   Future<void> addParticipant(JamMember member) async {
     if (_currentSession == null) return;
+    if (_currentSession!.members.any((m) => m.id == member.id || (member.phone.isNotEmpty && m.phone == member.phone))) {
+      return;
+    }
     final updatedMembers = [..._currentSession!.members, member];
     _currentSession = _currentSession!.copyWith(members: updatedMembers);
     _sessionController.add(_currentSession);
     await _persist();
-    _patchMembersInSupabase(_currentSession!.code, updatedMembers);
+    await _patchMembersInSupabase(_currentSession!.code, updatedMembers);
   }
 
-  /// Adds a real song to the Jam queue
-  Future<void> addSongToQueue({
+  /// Adds a real song to the Jam queue (respects guest control setting)
+  Future<bool> addSongToQueue({
     required String title,
     required String artist,
     String? artworkUrl,
     String? audioUrl,
     String? addedBy,
   }) async {
-    if (_currentSession == null) return;
+    if (!canControlPlayback) return false;
 
-    final who = addedBy ?? _currentSession!.hostName;
+    final who = (addedBy != null && addedBy.trim().isNotEmpty) ? addedBy.trim() : _currentSession!.hostName;
     final track = JamTrack(
       id: 'jam-t-${DateTime.now().millisecondsSinceEpoch}',
       title: title,
@@ -409,8 +437,10 @@ class JamService {
       duration: const Duration(minutes: 3, seconds: 20),
     );
 
-    final updatedQueue = [..._currentSession!.queue, track];
     final updatedCurrent = _currentSession!.currentTrack ?? track;
+    final updatedQueue = _currentSession!.currentTrack == null
+        ? _currentSession!.queue
+        : [..._currentSession!.queue, track];
 
     _currentSession = _currentSession!.copyWith(
       queue: updatedQueue,
@@ -418,41 +448,47 @@ class JamService {
     );
     _sessionController.add(_currentSession);
     await _persist();
-    _patchQueueInSupabase(_currentSession!.code, updatedQueue, updatedCurrent);
+    await _patchQueueInSupabase(_currentSession!.code, updatedQueue, updatedCurrent);
+    return true;
   }
 
-  /// Removes a song from the Jam queue
-  Future<void> removeSongFromQueue(int index) async {
-    if (_currentSession == null || index < 0 || index >= _currentSession!.queue.length) return;
+  /// Removes a song from the Jam queue (respects guest control setting)
+  Future<bool> removeSongFromQueue(int index) async {
+    if (!canControlPlayback || index < 0 || index >= _currentSession!.queue.length) return false;
     final updatedQueue = List<JamTrack>.from(_currentSession!.queue)..removeAt(index);
     _currentSession = _currentSession!.copyWith(queue: updatedQueue);
     _sessionController.add(_currentSession);
     await _persist();
-    _patchQueueInSupabase(_currentSession!.code, updatedQueue, _currentSession!.currentTrack);
+    await _patchQueueInSupabase(_currentSession!.code, updatedQueue, _currentSession!.currentTrack);
+    return true;
   }
 
-  /// Toggles playback in Jam
-  Future<void> togglePlayPause() async {
-    if (_currentSession == null) return;
+  /// Toggles playback in Jam (respects guest control setting and syncs local audio player)
+  Future<bool> togglePlayPause() async {
+    if (!canControlPlayback) return false;
     final nextState = !_currentSession!.isPlaying;
     _currentSession = _currentSession!.copyWith(isPlaying: nextState);
     _sessionController.add(_currentSession);
     await _persist();
-    _patchPlaybackInSupabase(_currentSession!.code, nextState);
+    _syncLocalPlayer(_currentSession!.copyWith(isPlaying: !nextState), _currentSession!);
+    await _patchPlaybackInSupabase(_currentSession!.code, nextState);
+    return true;
   }
 
-  /// Toggles guest controls
-  Future<void> toggleGuestControl(bool allowed) async {
-    if (_currentSession == null) return;
+  /// Toggles guest controls (Host-only action)
+  Future<bool> toggleGuestControl(bool allowed) async {
+    if (_currentSession == null || !_currentSession!.isHost) return false;
     _currentSession = _currentSession!.copyWith(allowGuestControl: allowed);
     _sessionController.add(_currentSession);
     await _persist();
-    _patchGuestControlInSupabase(_currentSession!.code, allowed);
+    await _patchGuestControlInSupabase(_currentSession!.code, allowed);
+    return true;
   }
 
-  /// Advances to next track in queue
-  Future<void> playNextTrack() async {
-    if (_currentSession == null || _currentSession!.queue.isEmpty) return;
+  /// Advances to next track in queue and plays on local audio engine
+  Future<bool> playNextTrack() async {
+    if (!canControlPlayback || _currentSession!.queue.isEmpty) return false;
+    final prev = _currentSession;
     final queue = List<JamTrack>.from(_currentSession!.queue);
     final next = queue.removeAt(0);
     _currentSession = _currentSession!.copyWith(
@@ -462,26 +498,13 @@ class JamService {
     );
     _sessionController.add(_currentSession);
     await _persist();
-    _patchQueueInSupabase(_currentSession!.code, queue, next);
+    _syncLocalPlayer(prev, _currentSession!);
+    await _patchQueueInSupabase(_currentSession!.code, queue, next);
+    return true;
   }
 
-  /// Ends the Jam session completely
-  Future<void> endJam() async {
-    if (_currentSession != null) {
-      final code = _currentSession!.code;
-      final isHost = _currentSession!.isHost;
-      if (isHost) {
-        _deactivateInSupabase(code);
-      }
-    }
-    _stopAutoSync();
-    _currentSession = null;
-    _sessionController.add(null);
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove('kairo_active_jam_session');
-    } catch (_) {}
-  }
+  /// Leaves the current Jam session (if guest, keeps Jam alive for others).
+  Future<void> leaveJam() => endJam();
 
   void _startAutoSync() {
     _syncTimer?.cancel();
@@ -495,32 +518,86 @@ class JamService {
     _syncTimer = null;
   }
 
+  /// Leaves or ends the Jam session cleanly (only Host ends session for everyone)
+  Future<void> endJam() async {
+    _sessionGen++;
+    if (_currentSession != null) {
+      final code = _currentSession!.code;
+      final isHost = _currentSession!.isHost;
+      if (isHost) {
+        await _deactivateInSupabase(code);
+      }
+    }
+    _stopAutoSync();
+    _currentSession = null;
+    if (!_sessionController.isClosed) {
+      _sessionController.add(null);
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('kairo_active_jam_session');
+    } catch (_) {}
+  }
+
   Future<void> _syncFromSupabase() async {
-    if (_currentSession == null) return;
-    final code = _currentSession!.code;
+    final startSession = _currentSession;
+    if (startSession == null) return;
+    final code = startSession.code;
+    final gen = _sessionGen;
     try {
       final url = Uri.parse(
         '${SubscriptionService.kSupabaseUrl}/rest/v1/jam_sessions'
-        '?code=eq.$code&limit=1',
+        '?code=eq.${Uri.encodeQueryComponent(code)}&limit=1',
       );
       final resp = await http.get(url, headers: _supabaseHeaders).timeout(const Duration(seconds: 4));
+      if (gen != _sessionGen || _currentSession == null || _currentSession!.code != code) return;
+
       if (resp.statusCode == 200) {
         final list = jsonDecode(resp.body) as List<dynamic>? ?? [];
         if (list.isNotEmpty) {
           final row = list.first as Map<String, dynamic>;
           final isActive = row['is_active'] != false;
           if (!isActive) {
-            // Jam ended remotely by host
             await endJam();
             return;
           }
-          final remoteSession = _parseSupabaseRow(row, isHost: _currentSession!.isHost);
+          final prev = _currentSession!;
+          final remoteSession = _parseSupabaseRow(row, isHost: prev.isHost);
           _currentSession = remoteSession;
           _sessionController.add(_currentSession);
           await _persist();
+          _syncLocalPlayer(prev, remoteSession);
         }
       }
     } catch (_) {}
+  }
+
+  void _syncLocalPlayer(JamSession? prev, JamSession next) {
+    final sub = SubscriptionService.instance.currentSubscription;
+    if (sub == null || !sub.isActive) return;
+
+    final nextTrack = next.currentTrack;
+    final prevTrack = prev?.currentTrack;
+    final audio = AudioPlayerService();
+
+    if (nextTrack != null && (prevTrack == null || prevTrack.title != nextTrack.title || prevTrack.artist != nextTrack.artist)) {
+      if (next.isPlaying) {
+        audio.playTrack(
+          title: nextTrack.title,
+          artist: nextTrack.artist,
+          artworkUrl: nextTrack.artworkUrl,
+          album: 'Jam ${next.code}',
+          directStreamUrl: nextTrack.audioUrl,
+          duration: nextTrack.duration,
+        );
+      }
+    } else if (prev != null && prev.isPlaying != next.isPlaying) {
+      if (next.isPlaying) {
+        audio.resume();
+      } else {
+        audio.pause();
+      }
+    }
   }
 
   JamSession _parseSupabaseRow(Map<String, dynamic> row, {required bool isHost}) {
@@ -560,7 +637,7 @@ class JamService {
     );
   }
 
-  Future<void> _pushToSupabase(JamSession s) async {
+  Future<int> _pushToSupabase(JamSession s) async {
     try {
       final url = Uri.parse('${SubscriptionService.kSupabaseUrl}/rest/v1/jam_sessions');
       final payload = {
@@ -575,22 +652,21 @@ class JamService {
         'is_playing': s.isPlaying,
         'allow_guest_control': s.allowGuestControl,
       };
-      await http.post(
+      final resp = await http.post(
         url,
-        headers: {
-          ..._supabaseHeaders,
-          'Prefer': 'resolution=merge-duplicates',
-        },
+        headers: _supabaseHeaders,
         body: jsonEncode(payload),
       ).timeout(const Duration(seconds: 5));
+      return resp.statusCode;
     } catch (e) {
       debugPrint('[JamService] Error pushing to Supabase: $e');
+      return 0;
     }
   }
 
   Future<void> _patchMembersInSupabase(String code, List<JamMember> members) async {
     try {
-      final url = Uri.parse('${SubscriptionService.kSupabaseUrl}/rest/v1/jam_sessions?code=eq.$code');
+      final url = Uri.parse('${SubscriptionService.kSupabaseUrl}/rest/v1/jam_sessions?code=eq.${Uri.encodeQueryComponent(code)}');
       await http.patch(
         url,
         headers: _supabaseHeaders,
@@ -604,7 +680,7 @@ class JamService {
 
   Future<void> _patchQueueInSupabase(String code, List<JamTrack> queue, JamTrack? currentTrack) async {
     try {
-      final url = Uri.parse('${SubscriptionService.kSupabaseUrl}/rest/v1/jam_sessions?code=eq.$code');
+      final url = Uri.parse('${SubscriptionService.kSupabaseUrl}/rest/v1/jam_sessions?code=eq.${Uri.encodeQueryComponent(code)}');
       await http.patch(
         url,
         headers: _supabaseHeaders,
@@ -619,7 +695,7 @@ class JamService {
 
   Future<void> _patchPlaybackInSupabase(String code, bool isPlaying) async {
     try {
-      final url = Uri.parse('${SubscriptionService.kSupabaseUrl}/rest/v1/jam_sessions?code=eq.$code');
+      final url = Uri.parse('${SubscriptionService.kSupabaseUrl}/rest/v1/jam_sessions?code=eq.${Uri.encodeQueryComponent(code)}');
       await http.patch(
         url,
         headers: _supabaseHeaders,
@@ -633,7 +709,7 @@ class JamService {
 
   Future<void> _patchGuestControlInSupabase(String code, bool allowed) async {
     try {
-      final url = Uri.parse('${SubscriptionService.kSupabaseUrl}/rest/v1/jam_sessions?code=eq.$code');
+      final url = Uri.parse('${SubscriptionService.kSupabaseUrl}/rest/v1/jam_sessions?code=eq.${Uri.encodeQueryComponent(code)}');
       await http.patch(
         url,
         headers: _supabaseHeaders,
@@ -647,7 +723,7 @@ class JamService {
 
   Future<void> _deactivateInSupabase(String code) async {
     try {
-      final url = Uri.parse('${SubscriptionService.kSupabaseUrl}/rest/v1/jam_sessions?code=eq.$code');
+      final url = Uri.parse('${SubscriptionService.kSupabaseUrl}/rest/v1/jam_sessions?code=eq.${Uri.encodeQueryComponent(code)}');
       await http.patch(
         url,
         headers: _supabaseHeaders,

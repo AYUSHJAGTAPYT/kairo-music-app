@@ -59,14 +59,15 @@ class CommentsService {
 
     for (final base in _instances) {
       try {
-        final url = Uri.parse('$base/comments/$videoId');
-        final resp = await http.get(url).timeout(const Duration(seconds: 4));
+        final url = Uri.parse('$base/comments/${Uri.encodeComponent(videoId)}');
+        final resp = await http.get(url).timeout(const Duration(seconds: 3));
         if (resp.statusCode == 200) {
           final data = jsonDecode(resp.body);
           final commentsRaw = data['comments'] as List<dynamic>?;
           if (commentsRaw != null) {
             final List<SongComment> list = [];
             for (final item in commentsRaw) {
+              if (item is! Map) continue;
               final rawText = item['commentText'] as String? ?? '';
               final cleanText = _cleanHtml(rawText);
               final timestamps = _extractTimestamps(cleanText);
@@ -76,11 +77,12 @@ class CommentsService {
                 author: item['author'] as String? ?? 'User',
                 text: cleanText,
                 commentedTime: item['commentedTime'] as String? ?? '',
-                likeCount: item['likeCount'] as int? ?? 0,
-                replyCount: item['replyCount'] as int? ?? 0,
+                likeCount: (item['likeCount'] as num?)?.toInt() ?? 0,
+                replyCount: (item['replyCount'] as num?)?.toInt() ?? 0,
                 timestamps: timestamps,
               ));
             }
+            if (_cache.length > 40) _cache.remove(_cache.keys.first);
             _cache[videoId] = list;
             return list;
           }

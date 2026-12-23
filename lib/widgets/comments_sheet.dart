@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/audio_player_service.dart';
 import '../services/comments_service.dart';
 import '../services/video_stream_service.dart';
+import 'kairo_ui.dart';
 
 class CommentsSheet extends ConsumerStatefulWidget {
   final TrackMetadata track;
@@ -52,10 +53,12 @@ class _CommentsSheetState extends ConsumerState<CommentsSheet> {
       }
 
       if (videoId == null || videoId.isEmpty) {
-        setState(() {
-          _isLoading = false;
-          _error = "No comments available for this track.";
-        });
+        if (mounted) {
+          setState(() {
+            _isLoading = false;
+            _error = "No comments available for this track.";
+          });
+        }
         return;
       }
 
@@ -106,31 +109,32 @@ class _CommentsSheetState extends ConsumerState<CommentsSheet> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20.0),
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        "Comments",
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          fontFamily: 'Montserrat',
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          "Comments",
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            fontFamily: 'Montserrat',
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        "${widget.track.title} • Top Community Discussions",
-                        style: const TextStyle(
-                          color: Colors.white54,
-                          fontSize: 12,
+                        const SizedBox(height: 2),
+                        Text(
+                          "${widget.track.title} • Top Community Discussions",
+                          style: const TextStyle(
+                            color: Colors.white54,
+                            fontSize: 12,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                   IconButton(
                     icon: const Icon(Icons.close, color: Colors.white70),
@@ -144,12 +148,7 @@ class _CommentsSheetState extends ConsumerState<CommentsSheet> {
             // Content
             Expanded(
               child: _isLoading
-                  ? const Center(
-                      child: CircularProgressIndicator(
-                        color: Color(0xFF1ED760),
-                        strokeWidth: 2.5,
-                      ),
-                    )
+                  ? const KairoTrackSkeletonList(itemCount: 6)
                   : _error != null
                       ? Center(
                           child: Column(
@@ -201,7 +200,10 @@ class _CommentsSheetState extends ConsumerState<CommentsSheet> {
             radius: 16,
             backgroundColor: const Color(0xFF282828),
             child: Text(
-              comment.author.isNotEmpty ? comment.author.replaceFirst('@', '').characters.first.toUpperCase() : 'U',
+              () {
+                final clean = comment.author.replaceFirst('@', '').trim();
+                return clean.isNotEmpty ? clean.characters.first.toUpperCase() : 'U';
+              }(),
               style: const TextStyle(color: Color(0xFF1ED760), fontWeight: FontWeight.bold, fontSize: 13),
             ),
           ),

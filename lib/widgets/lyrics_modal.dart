@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers.dart';
 import '../services/audio_player_service.dart';
 import '../services/lyrics_service.dart';
+import 'kairo_ui.dart';
 
 class LyricsModal extends ConsumerStatefulWidget {
   final TrackMetadata track;
@@ -65,7 +66,10 @@ class _LyricsModalState extends ConsumerState<LyricsModal> {
     super.dispose();
   }
 
+  int _lyricsRequestId = 0;
+
   Future<void> _fetchLyrics(TrackMetadata targetTrack) async {
+    final reqId = ++_lyricsRequestId;
     setState(() {
       _isLoading = true;
     });
@@ -77,14 +81,14 @@ class _LyricsModalState extends ConsumerState<LyricsModal> {
         duration: targetTrack.duration,
       );
 
-      if (mounted) {
+      if (mounted && reqId == _lyricsRequestId) {
         setState(() {
           _lyrics = result;
           _isLoading = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && reqId == _lyricsRequestId) {
         setState(() {
           _lyrics = null;
           _isLoading = false;
@@ -111,31 +115,27 @@ class _LyricsModalState extends ConsumerState<LyricsModal> {
   }
 
   void _scrollToIndex(int index, int totalLines) {
-    if (!_scrollController.hasClients || _userIsScrolling || index < 0) return;
+    if (!mounted || !_scrollController.hasClients || _userIsScrolling || index < 0) return;
 
-    // 1. High-Precision Native Scroll: Center at alignment 0.42 (upper-center focal area)
     final key = _lineKeys[index];
     if (key?.currentContext != null) {
       try {
         Scrollable.ensureVisible(
           key!.currentContext!,
-          alignment: 0.42, // 42% from the top: optical center for lyrics
+          alignment: 0.42,
           duration: const Duration(milliseconds: 280),
           curve: Curves.easeOutCubic,
         );
         return;
-      } catch (_) {
-        // Fallback to dynamic height calculation below
-      }
+      } catch (_) {}
     }
 
-    // 2. Dynamic Wrapped Height Calculation: accurately accounts for wrapped multi-line text + top padding
-    double cumulativeOffset = 28.0; // Top ListView padding
+    double cumulativeOffset = 28.0;
     final lines = _lyrics?.lines ?? [];
     for (int i = 0; i < index && i < lines.length; i++) {
       final textLen = lines[i].text.length;
       final approxWrap = (textLen / 26.0).ceil().clamp(1, 4);
-      final itemH = (approxWrap * 33.0) + 24.0; // font line height + vertical padding
+      final itemH = (approxWrap * 33.0) + 24.0;
       cumulativeOffset += itemH;
     }
 
@@ -155,9 +155,10 @@ class _LyricsModalState extends ConsumerState<LyricsModal> {
 
   void _shareLyrics() {
     HapticFeedback.selectionClick();
+    final activeTrack = _lastLoadedTrack ?? widget.track;
     if (_lyrics != null && _lyrics!.isNotEmpty) {
       final text = _lyrics!.lines.map((l) => l.text).join('\n');
-      Clipboard.setData(ClipboardData(text: "${widget.track.title} - ${widget.track.artist}\n\n$text"));
+      Clipboard.setData(ClipboardData(text: "${activeTrack.title} - ${activeTrack.artist}\n\n$text"));
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text("Lyrics copied to clipboard!"),
@@ -295,25 +296,16 @@ class _LyricsModalState extends ConsumerState<LyricsModal> {
               child: Stack(
                 children: [
                   _isLoading
-                      ? const Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              CircularProgressIndicator(
-                                color: Color(0xFF1ED760),
-                                strokeWidth: 3,
-                              ),
-                              SizedBox(height: 16),
-                              Text(
-                                "Loading lyrics...",
-                                style: TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w500,
-                                  fontFamily: 'Montserrat',
-                                ),
-                              ),
-                            ],
+                      ? ListView.builder(
+                          padding: const EdgeInsets.fromLTRB(24, 32, 24, 32),
+                          itemCount: 8,
+                          itemBuilder: (_, idx) => Padding(
+                            padding: const EdgeInsets.only(bottom: 22),
+                            child: KairoShimmerBox(
+                              width: 180 + (idx % 3) * 55.0,
+                              height: 24,
+                              borderRadius: const BorderRadius.all(Radius.circular(8)),
+                            ),
                           ),
                         )
                       : (lines.isEmpty)
@@ -359,52 +351,64 @@ class _LyricsModalState extends ConsumerState<LyricsModal> {
                                 }
                                 return false;
                               },
-                              child: ListView.builder(
-                                controller: _scrollController,
-                                physics: const BouncingScrollPhysics(),
-                                padding: const EdgeInsets.fromLTRB(24, 28, 24, 140),
-                                itemCount: lines.length,
-                                itemBuilder: (context, index) {
-                                  final line = lines[index];
-                                  final isActive = index == activeIndex;
-                                  final isPast = index < activeIndex;
-                                  final key = _lineKeys.putIfAbsent(index, () => GlobalKey());
+                              child: ShaderMask(
+                                shaderCallback: (Rect bounds) {
+                                  return const LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
+                                    stops: [0.0, 0.06, 0.88, 1.0],
+                                  ).createShader(bounds);
+                                },
+                                blendMode: BlendMode.dstIn,
+                                child: ListView.builder(
+                                  controller: _scrollController,
+                                  physics: const BouncingScrollPhysics(),
+                                  padding: const EdgeInsets.fromLTRB(24, 28, 24, 140),
+                                  itemCount: lines.length,
+                                  itemBuilder: (context, index) {
+                                    final line = lines[index];
+                                    final isActive = index == activeIndex;
+                                    final isPast = index < activeIndex;
+                                    final key = _lineKeys.putIfAbsent(index, () => GlobalKey());
 
-                                  return Container(
-                                    key: key,
-                                    child: GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: () {
-                                        // Interactive Seeking: Tap any line to jump to that moment
-                                        HapticFeedback.selectionClick();
-                                        setState(() {
-                                          _userIsScrolling = false;
-                                        });
-                                        _userScrollResetTimer?.cancel();
-                                        ref.read(audioPlayerServiceProvider).seek(line.time);
-                                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                                          _scrollToIndex(index, lines.length);
-                                        });
-                                      },
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(vertical: 12.0),
-                                        child: Text(
-                                          line.text,
-                                          style: TextStyle(
-                                            color: isActive
-                                                ? Colors.white
-                                                : (isPast ? Colors.white54 : Colors.white24),
-                                            fontSize: isActive ? 26 : 23,
-                                            fontWeight: FontWeight.bold,
-                                            fontFamily: 'Montserrat',
-                                            height: 1.35,
-                                            letterSpacing: -0.3,
+                                    return Container(
+                                      key: key,
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          setState(() {
+                                            _userIsScrolling = false;
+                                          });
+                                          _userScrollResetTimer?.cancel();
+                                          ref.read(audioPlayerServiceProvider).seek(line.time);
+                                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                                            _scrollToIndex(index, lines.length);
+                                          });
+                                        },
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(vertical: 12.0),
+                                          child: AnimatedDefaultTextStyle(
+                                            duration: const Duration(milliseconds: 240),
+                                            curve: Curves.easeOutCubic,
+                                            style: TextStyle(
+                                              color: isActive
+                                                  ? Colors.white
+                                                  : (isPast ? Colors.white54 : Colors.white24),
+                                              fontSize: isActive ? 26 : 23,
+                                              fontWeight: FontWeight.bold,
+                                              fontFamily: 'Montserrat',
+                                              height: 1.35,
+                                              letterSpacing: -0.3,
+                                            ),
+                                            child: Text(line.text),
                                           ),
                                         ),
                                       ),
-                                    ),
-                                  );
-                                },
+                                    );
+                                  },
+                                ),
                               ),
                             ),
 

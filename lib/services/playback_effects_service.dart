@@ -21,6 +21,44 @@ class PlaybackEffectsService {
   int _crossfadeSeconds = 0; // 0 = Off, 1 to 12 seconds
   bool _normalizeVolume = true;
   SpotifyVolumeLevel _volumeLevel = SpotifyVolumeLevel.normal;
+  int _fadeToken = 0;
+
+  void cancelActiveFade() {
+    _fadeToken++;
+  }
+
+  Future<void> applySavedEffects(AudioPlayer player, AndroidEqualizer? eq) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final speed = prefs.getDouble('kairo_playback_speed') ?? prefs.getDouble('spotify_playback_speed') ?? 1.0;
+      if ((speed - 1.0).abs() > 0.01) {
+        await player.setSpeed(speed.clamp(0.5, 2.0));
+      }
+      await applyVolume(player);
+      if (eq != null) {
+        final preset = prefs.getString('kairo_eq_preset') ?? prefs.getString('spotify_eq_preset') ?? 'flat';
+        if (preset != 'flat') {
+          await eq.setEnabled(true);
+          final params = await eq.parameters;
+          final bands = params.bands;
+          if (bands.isNotEmpty) {
+            final minGain = params.minDecibels;
+            final maxGain = params.maxDecibels;
+            final gains = switch (preset) {
+              'bassBoost' => [maxGain * 0.75, maxGain * 0.5, 0.0, 0.0, 0.0],
+              'vocalClarity' => [minGain * 0.2, 0.0, maxGain * 0.4, maxGain * 0.6, maxGain * 0.5],
+              'electronic' => [maxGain * 0.8, maxGain * 0.4, 0.0, maxGain * 0.4, maxGain * 0.7],
+              'rock' => [maxGain * 0.5, maxGain * 0.25, -maxGain * 0.1, maxGain * 0.35, maxGain * 0.6],
+              _ => List<double>.filled(bands.length, 0.0),
+            };
+            for (int i = 0; i < bands.length && i < gains.length; i++) {
+              await bands[i].setGain(gains[i].clamp(minGain, maxGain));
+            }
+          }
+        }
+      }
+    } catch (_) {}
+  }
 
   int get crossfadeSeconds => _crossfadeSeconds;
   bool get normalizeVolume => _normalizeVolume;
@@ -95,11 +133,13 @@ class PlaybackEffectsService {
 
   /// Smoothly fades out player volume over the given duration
   Future<void> fadeOut(AudioPlayer player, Duration duration) async {
-    final steps = 15;
+    final token = ++_fadeToken;
+    const steps = 15;
     final stepDuration = Duration(milliseconds: (duration.inMilliseconds / steps).round());
     final startVol = player.volume;
 
     for (int i = steps; i >= 0; i--) {
+      if (token != _fadeToken) return;
       final vol = (startVol * (i / steps)).clamp(0.0, 1.0);
       try {
         await player.setVolume(vol);
@@ -110,7 +150,8 @@ class PlaybackEffectsService {
 
   /// Smoothly fades in player volume from 0.0 up to targetVolume
   Future<void> fadeIn(AudioPlayer player, Duration duration) async {
-    final steps = 15;
+    final token = ++_fadeToken;
+    const steps = 15;
     final stepDuration = Duration(milliseconds: (duration.inMilliseconds / steps).round());
     final target = targetVolume;
 
@@ -119,6 +160,7 @@ class PlaybackEffectsService {
     } catch (_) {}
 
     for (int i = 1; i <= steps; i++) {
+      if (token != _fadeToken) return;
       final vol = (target * (i / steps)).clamp(0.0, 1.0);
       try {
         await player.setVolume(vol);

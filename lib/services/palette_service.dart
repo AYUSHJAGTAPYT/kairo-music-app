@@ -36,6 +36,15 @@ class PaletteService {
 
   String _cacheKey(TrackMetadata track) => "${track.title.trim().toLowerCase()}_${track.artist.trim().toLowerCase()}";
 
+  static Color _ensureDarkReadableBg(Color c) {
+    final hsl = HSLColor.fromColor(c);
+    // Clamp lightness so white text always meets WCAG AA (>= 4.5:1 contrast)
+    if (hsl.lightness > 0.36) {
+      return hsl.withLightness(0.34).toColor();
+    }
+    return c;
+  }
+
   /// Generates deterministic colors from track name if offline / image fails
   TrackPalette _generateFromSeed(String seed) {
     int hash = 0;
@@ -43,10 +52,10 @@ class PaletteService {
       hash = seed.codeUnitAt(i) + ((hash << 5) - hash);
     }
     final hue = (hash.abs() % 360).toDouble();
-    final primary = HSLColor.fromAHSL(1.0, hue, 0.65, 0.35).toColor();
-    final top = HSLColor.fromAHSL(1.0, hue, 0.70, 0.28).toColor();
+    final primary = HSLColor.fromAHSL(1.0, hue, 0.65, 0.32).toColor();
+    final top = HSLColor.fromAHSL(1.0, hue, 0.70, 0.25).toColor();
     final bottom = const Color(0xFF121212);
-    final lyrics = HSLColor.fromAHSL(1.0, hue, 0.75, 0.38).toColor();
+    final lyrics = HSLColor.fromAHSL(1.0, hue, 0.72, 0.30).toColor();
     final mini = HSLColor.fromAHSL(1.0, hue, 0.60, 0.20).toColor();
 
     return TrackPalette(
@@ -73,7 +82,6 @@ class PaletteService {
 
     if (imageProvider == null) {
       final pal = _generateFromSeed(track.title + track.artist);
-      _cache[key] = pal;
       return pal;
     }
 
@@ -94,27 +102,29 @@ class PaletteService {
           generator.darkMutedColor?.color ??
           Color.lerp(dominant, Colors.black, 0.55)!;
 
-      final lyricsColor = generator.lightVibrantColor?.color ??
-          generator.vibrantColor?.color ??
-          Color.lerp(dominant, Colors.white, 0.15)!;
+      final rawLyrics = generator.vibrantColor?.color ??
+          generator.darkVibrantColor?.color ??
+          Color.lerp(dominant, Colors.black, 0.25)!;
 
       final miniColor = generator.darkVibrantColor?.color ??
           Color.lerp(dominant, Colors.black, 0.6)!;
 
       final pal = TrackPalette(
         primary: dominant,
-        gradientTop: darkVibrant,
+        gradientTop: _ensureDarkReadableBg(darkVibrant),
         gradientBottom: const Color(0xFF121212),
-        lyricsCard: lyricsColor,
-        miniPlayer: miniColor,
+        lyricsCard: _ensureDarkReadableBg(rawLyrics),
+        miniPlayer: _ensureDarkReadableBg(miniColor),
       );
 
+      if (_cache.length > 80) {
+        _cache.remove(_cache.keys.first);
+      }
       _cache[key] = pal;
       return pal;
     } catch (_) {
-      final pal = _generateFromSeed(track.title + track.artist);
-      _cache[key] = pal;
-      return pal;
+      // Do not permanently cache synthetic offline fallback so real artwork extracts when back online
+      return _generateFromSeed(track.title + track.artist);
     }
   }
 }

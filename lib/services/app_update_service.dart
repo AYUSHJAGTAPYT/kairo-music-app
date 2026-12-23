@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -43,8 +44,8 @@ class AppUpdateInfo {
 }
 
 class AppUpdateService {
-  static const String currentVersion = "1.1.18";
-  static const int currentBuildNumber = 31;
+  static const String currentVersion = "1.1.19";
+  static const int currentBuildNumber = 32;
   static const String defaultGitHubRepo = "intelligent-heisenberg/kairo";
   static const String _prefRepoKey = "kairo_ota_github_repo";
 
@@ -160,50 +161,49 @@ class AppUpdateService {
       return _fetchFromUrl(Uri.parse(repo));
     }
 
-    // Auto-discover local Wi-Fi / USB OTA update servers first
-    final localCandidates = <Uri>[
-      Uri.parse("http://192.168.0.100:8888/api/release"),
-      Uri.parse("http://192.168.0.105:8888/api/release"),
-      Uri.parse("http://10.0.2.2:8888/api/release"),
-      Uri.parse("http://127.0.0.1:8888/api/release"),
-    ];
+    // Auto-discover local Wi-Fi / USB OTA servers ONLY in debug builds
+    if (kDebugMode) {
+      final localCandidates = <Uri>[
+        Uri.parse("http://192.168.0.100:8888/api/release"),
+        Uri.parse("http://192.168.0.105:8888/api/release"),
+        Uri.parse("http://10.0.2.2:8888/api/release"),
+        Uri.parse("http://127.0.0.1:8888/api/release"),
+      ];
 
-    // Scan actual device network interfaces to find active local Wi-Fi subnet
-    try {
-      final interfaces = await NetworkInterface.list(type: InternetAddressType.IPv4)
-          .timeout(const Duration(milliseconds: 600));
-      for (final iface in interfaces) {
-        for (final addr in iface.addresses) {
-          final ip = addr.address;
-          if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
-            final prefix = ip.substring(0, ip.lastIndexOf('.') + 1);
-            for (final octet in [100, 101, 102, 103, 104, 105, 1, 2, 10]) {
-              final uri = Uri.parse("http://$prefix$octet:8888/api/release");
-              if (!localCandidates.contains(uri)) {
-                localCandidates.add(uri);
+      try {
+        final interfaces = await NetworkInterface.list(type: InternetAddressType.IPv4)
+            .timeout(const Duration(milliseconds: 600));
+        for (final iface in interfaces) {
+          for (final addr in iface.addresses) {
+            final ip = addr.address;
+            if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
+              final prefix = ip.substring(0, ip.lastIndexOf('.') + 1);
+              for (final octet in [100, 101, 102, 103, 104, 105, 1, 2, 10]) {
+                final uri = Uri.parse("http://$prefix$octet:8888/api/release");
+                if (!localCandidates.contains(uri)) {
+                  localCandidates.add(uri);
+                }
               }
             }
           }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
 
-    // Probe all local candidates concurrently with 1500ms timeout
-    final probeFutures = localCandidates.map((candidate) async {
-      try {
-        final info = await _fetchFromUrl(candidate, timeout: const Duration(milliseconds: 1500));
-        if (info.errorMessage == null && info.latestVersion.isNotEmpty && info.latestVersion != "1.0.0") {
+      final probeFutures = localCandidates.map((candidate) async {
+        try {
+          final info = await _fetchFromUrl(candidate, timeout: const Duration(milliseconds: 1200));
+          if (info.errorMessage == null && info.latestVersion.isNotEmpty && info.latestVersion != "1.0.0") {
+            return info;
+          }
+        } catch (_) {}
+        return null;
+      });
+
+      final results = await Future.wait(probeFutures);
+      for (final info in results) {
+        if (info != null && (info.isUpdateAvailable || info.errorMessage == null)) {
           return info;
         }
-      } catch (_) {}
-      return null;
-    });
-
-    final results = await Future.wait(probeFutures);
-    for (final info in results) {
-      if (info != null && (info.isUpdateAvailable || info.errorMessage == null)) {
-        debugPrint("[AppUpdateService] Auto-discovered local OTA release from ${info.apkUrl}: v${info.latestVersion}");
-        return info;
       }
     }
 
@@ -310,11 +310,9 @@ class AppUpdateService {
       }
     } catch (e) {
       debugPrint("AppUpdateService fetch error: $e");
-      String errorMsg = e.toString();
-      if (e is SocketException || errorMsg.contains("SocketException") || errorMsg.contains("ClientException")) {
-        errorMsg = "Unable to connect to update server. Check Wi-Fi connection (PC OTA server at 192.168.0.100:8888).";
-      } else if (errorMsg.contains("TimeoutException")) {
-        errorMsg = "Connection timed out connecting to update server.";
+      String errorMsg = "Unable to connect to update server. Please check your internet connection.";
+      if (e is TimeoutException || e.toString().contains("TimeoutException")) {
+        errorMsg = "Connection timed out while checking for updates.";
       }
       return AppUpdateInfo(
         currentVersion: currentVersion,
@@ -389,6 +387,7 @@ class AppUpdateService {
 
     if (isMultiPart) {
       debugPrint("[AppUpdateService] Detected ${targetUrls.length} cloud chunk parts for download.");
+      IOSink? sink;
       try {
         final tempDir = await getTemporaryDirectory();
         final apkFile = File("${tempDir.path}/kairo_update.apk");
@@ -397,16 +396,16 @@ class AppUpdateService {
           await apkFile.delete();
         }
 
-        final sink = apkFile.openWrite();
+        sink = apkFile.openWrite();
         int grandTotalReceived = 0;
-        // Total expected size for 2 parts is ~83 MB (~87,193,778 bytes)
-        const int estimatedTotal = 87193778;
+        const int estimatedTotal = 48000000;
 
         for (int partIdx = 0; partIdx < targetUrls.length; partIdx++) {
           final partUrl = targetUrls[partIdx];
-          debugPrint("[AppUpdateService] Downloading chunk ${partIdx + 1}/${targetUrls.length}: $partUrl");
-
           Uri currentUri = Uri.parse(partUrl);
+          if (!kDebugMode && currentUri.scheme != 'https') {
+            throw Exception("Insecure update URL scheme rejected in release build.");
+          }
           http.StreamedResponse? response;
           int redirectCount = 0;
 
@@ -420,8 +419,11 @@ class AppUpdateService {
             if (streamed.statusCode >= 300 &&
                 streamed.statusCode < 400 &&
                 streamed.headers.containsKey('location')) {
-              final redirectLoc = streamed.headers['location']!;
-              currentUri = currentUri.resolve(redirectLoc);
+              final nextUri = currentUri.resolve(streamed.headers['location']!);
+              if (!kDebugMode && nextUri.scheme != 'https') {
+                throw Exception("Insecure redirect rejected.");
+              }
+              currentUri = nextUri;
               redirectCount++;
               continue;
             }
@@ -431,10 +433,10 @@ class AppUpdateService {
 
           if (response == null || (response.statusCode != 200 && response.statusCode != 206)) {
             final code = response?.statusCode ?? 500;
-            throw Exception("Chunk ${partIdx + 1} returned HTTP $code from $partUrl");
+            throw Exception("Update chunk ${partIdx + 1} failed with HTTP $code.");
           }
 
-          await for (final chunk in response.stream) {
+          await for (final chunk in response.stream.timeout(const Duration(seconds: 30))) {
             sink.add(chunk);
             grandTotalReceived += chunk.length;
             onProgress(
@@ -447,6 +449,7 @@ class AppUpdateService {
 
         await sink.flush();
         await sink.close();
+        sink = null;
 
         onProgress(1.0, grandTotalReceived, grandTotalReceived);
 
@@ -461,24 +464,33 @@ class AppUpdateService {
         }
         return;
       } catch (e) {
+        try {
+          await sink?.close();
+        } catch (_) {}
         client.close();
         debugPrint("[AppUpdateService] Multi-part download failed: $e");
-        throw Exception("Multi-part update download failed: $e");
+        throw Exception("Multi-part update download failed. Please check your connection and try again.");
       }
     }
 
-    // Standard Single URL Download Flow (with LAN and CDN fallbacks)
-    final urlsToTry = <String>[apkUrl.trim()];
-    if (apkUrl.contains("192.168.0.105:8888")) {
-      urlsToTry.insert(0, apkUrl.replaceAll("192.168.0.105:8888", "192.168.0.100:8888"));
-    } else if (!apkUrl.contains("192.168.0.100:8888") && apkUrl.contains(":8888")) {
-      urlsToTry.add("http://192.168.0.100:8888/app-release.apk");
+    // Standard Single URL Download Flow using architecture-resolved URL (ARM64 vs ARMv7 parity)
+    final urlsToTry = <String>[resolvedUrl.trim()];
+    if (kDebugMode) {
+      if (resolvedUrl.contains("192.168.0.105:8888")) {
+        urlsToTry.insert(0, resolvedUrl.replaceAll("192.168.0.105:8888", "192.168.0.100:8888"));
+      } else if (!resolvedUrl.contains("192.168.0.100:8888") && resolvedUrl.contains(":8888")) {
+        urlsToTry.add("http://192.168.0.100:8888/app-release.apk");
+      }
     }
 
     dynamic lastError;
     for (final initialUrl in urlsToTry) {
+      IOSink? sink;
       try {
         Uri currentUri = Uri.parse(initialUrl);
+        if (!kDebugMode && currentUri.scheme != 'https') {
+          throw Exception("Insecure update URL scheme rejected in release build.");
+        }
         http.StreamedResponse? response;
         int redirectCount = 0;
 
@@ -493,8 +505,11 @@ class AppUpdateService {
           if (streamed.statusCode >= 300 &&
               streamed.statusCode < 400 &&
               streamed.headers.containsKey('location')) {
-            final redirectLoc = streamed.headers['location']!;
-            currentUri = currentUri.resolve(redirectLoc);
+            final nextUri = currentUri.resolve(streamed.headers['location']!);
+            if (!kDebugMode && nextUri.scheme != 'https') {
+              throw Exception("Insecure redirect rejected.");
+            }
+            currentUri = nextUri;
             redirectCount++;
             continue;
           }
@@ -504,7 +519,7 @@ class AppUpdateService {
 
         if (response == null || (response.statusCode != 200 && response.statusCode != 206)) {
           final code = response?.statusCode ?? 500;
-          throw Exception("Server returned HTTP $code while downloading update from $initialUrl");
+          throw Exception("Server returned HTTP $code while downloading update.");
         }
 
         final totalBytes = response.contentLength ?? 0;
@@ -517,9 +532,9 @@ class AppUpdateService {
           await apkFile.delete();
         }
 
-        final sink = apkFile.openWrite();
+        sink = apkFile.openWrite();
 
-        await for (final chunk in response.stream) {
+        await for (final chunk in response.stream.timeout(const Duration(seconds: 30))) {
           sink.add(chunk);
           receivedBytes += chunk.length;
           if (totalBytes > 0) {
@@ -531,11 +546,12 @@ class AppUpdateService {
 
         await sink.flush();
         await sink.close();
+        sink = null;
 
-        // Integrity check: A real Spotify Android APK is at least 5 MB
+        // Integrity check: valid Android APK must be >= 5 MB
         if (receivedBytes < 5 * 1024 * 1024) {
           throw Exception(
-            "Downloaded file is incomplete or corrupted ($receivedBytes bytes). Please check update server link.",
+            "Downloaded package is incomplete ($receivedBytes bytes). Please retry on stable internet.",
           );
         }
 
@@ -543,12 +559,15 @@ class AppUpdateService {
         final installLaunched = await installApk(apkFile.path);
         client.close();
         if (!installLaunched) {
-          throw Exception("Failed to launch package installer. Please check app install permissions.");
+          throw Exception("Failed to launch package installer. Please allow installing unknown apps for Kairo.");
         }
         return;
       } catch (e) {
+        try {
+          await sink?.close();
+        } catch (_) {}
         lastError = e;
-        debugPrint("[AppUpdateService] In-app secure update chunk download failed: $e");
+        debugPrint("[AppUpdateService] Update download error: $e");
         continue;
       }
     }

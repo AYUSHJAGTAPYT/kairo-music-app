@@ -10,25 +10,25 @@ void main() {
   });
 
   test('AppUpdateService - version configuration and semver checks', () async {
-    expect(AppUpdateService.currentVersion, '1.0.7');
-    expect(AppUpdateService.currentBuildNumber, 10);
+    expect(AppUpdateService.currentVersion, '1.1.19');
+    expect(AppUpdateService.currentBuildNumber, 32);
 
     final repo = await AppUpdateService.getGitHubRepo();
-    expect(repo, 'intelligent-heisenberg/spotify');
+    expect(repo, AppUpdateService.defaultGitHubRepo);
 
     // Test saving custom repo
-    await AppUpdateService.setGitHubRepo('myorg/my-spotify-app');
+    await AppUpdateService.setGitHubRepo('myorg/my-kairo-app');
     final updatedRepo = await AppUpdateService.getGitHubRepo();
-    expect(updatedRepo, 'myorg/my-spotify-app');
+    expect(updatedRepo, 'myorg/my-kairo-app');
   });
 
   test('AppUpdateInfo model formatting and hidden URL security', () {
     const info = AppUpdateInfo(
-      currentVersion: '1.0.7',
-      latestVersion: '1.0.8',
-      currentBuildNumber: 10,
-      latestBuildNumber: 11,
-      title: 'Spotify v1.0.8',
+      currentVersion: '1.1.18',
+      latestVersion: '1.1.19',
+      currentBuildNumber: 31,
+      latestBuildNumber: 32,
+      title: 'Kairo v1.1.19',
       releaseNotes: '• Real-time synced lyrics\n• Performance polish',
       apkUrl: 'https://jqzrcymlpakwncrsnuxp.supabase.co/storage/v1/object/public/updates/app-release.apk',
       apkSizeBytes: 85392011, // ~81.4 MB
@@ -39,7 +39,7 @@ void main() {
     expect(info.isUpdateAvailable, true);
     expect(info.forceUpdate, true);
     expect(info.formattedSize, '81.4 MB');
-    expect(info.latestVersion, '1.0.8');
+    expect(info.latestVersion, '1.1.19');
   });
 
   test('SecurityStatus model parses violations and cleanliness properly', () {

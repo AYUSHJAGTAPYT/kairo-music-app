@@ -78,9 +78,11 @@ class _AudioFxModalState extends ConsumerState<AudioFxModal> {
 
     if (Platform.isAndroid) {
       try {
-        _androidEqualizer = AndroidEqualizer();
-        await _androidEqualizer?.setEnabled(true);
-        _applyPresetToEqualizer(_selectedPreset);
+        _androidEqualizer = ref.read(audioPlayerServiceProvider).androidEqualizer;
+        await _androidEqualizer?.setEnabled(_selectedPreset != EqualizerPreset.flat);
+        if (_selectedPreset != EqualizerPreset.flat) {
+          await _applyPresetToEqualizer(_selectedPreset);
+        }
       } catch (_) {}
     }
 
@@ -95,7 +97,8 @@ class _AudioFxModalState extends ConsumerState<AudioFxModal> {
     await prefs.setString(_prefPresetKey, preset.name);
 
     if (_androidEqualizer != null) {
-      _applyPresetToEqualizer(preset);
+      await _androidEqualizer!.setEnabled(preset != EqualizerPreset.flat);
+      await _applyPresetToEqualizer(preset);
     }
   }
 

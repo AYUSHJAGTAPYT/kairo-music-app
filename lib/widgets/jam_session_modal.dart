@@ -1,12 +1,15 @@
+import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../theme.dart';
 import '../services/jam_service.dart';
 import '../services/search_service.dart';
 import '../services/subscription_service.dart';
 import '../providers/user_session_provider.dart';
+import 'kairo_ui.dart';
 
 class JamSessionModal extends ConsumerStatefulWidget {
   const JamSessionModal({super.key});
@@ -16,16 +19,21 @@ class JamSessionModal extends ConsumerStatefulWidget {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => const JamSessionModal(),
+      builder: (_) => const JamSessionModal(),
     );
   }
 
-  static Future<void> showJoinDialog(BuildContext context, WidgetRef ref) async {
+  static Future<void> showJoinDialog(
+    BuildContext context, [
+    WidgetRef? ref,
+    ProviderContainer? container,
+  ]) async {
     final codeCtrl = TextEditingController();
     String? errorText;
     bool isJoining = false;
+    final resolvedContainer = container ?? ProviderScope.containerOf(context);
 
-    await showDialog(
+    await showDialog<void>(
       context: context,
       builder: (dialogCtx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
@@ -96,9 +104,11 @@ class JamSessionModal extends ConsumerStatefulWidget {
                         });
 
                         try {
-                          final user = ref.read(currentUserProvider).value;
+                          final user = (ref != null)
+                              ? ref.read(currentUserProvider).value
+                              : resolvedContainer.read(currentUserProvider).value;
                           final devId = await SubscriptionService.instance.getDeviceId();
-                          final memberName = user?.name ?? "Friend";
+                          final memberName = AppTheme.sanitizeDisplayName(user?.name, fallback: "Friend");
                           final memberPhone = user?.phoneNumber ?? "";
                           final avatarColor = Color(user?.avatarColorValue ?? 0xFF1ED760);
 
@@ -110,10 +120,10 @@ class JamSessionModal extends ConsumerStatefulWidget {
                             avatarColor: avatarColor,
                           );
 
+                          if (ctx.mounted) Navigator.pop(ctx);
                           if (context.mounted) {
-                            Navigator.pop(ctx);
                             JamSessionModal.show(context);
-                            ScaffoldMessenger.of(context).showSnackBar(
+                            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
                               SnackBar(
                                 content: Text('Joined Jam $code!'),
                                 backgroundColor: const Color(0xFF1ED760),
@@ -137,7 +147,7 @@ class JamSessionModal extends ConsumerStatefulWidget {
           );
         },
       ),
-    );
+    ).whenComplete(codeCtrl.dispose);
   }
 
   @override
@@ -500,18 +510,25 @@ class _JamSessionModalState extends ConsumerState<JamSessionModal> {
                                       ],
                                     ),
                                   ),
-                                  IconButton(
-                                    icon: Icon(
-                                      session.isPlaying ? Icons.pause_circle_filled_rounded : Icons.play_circle_filled_rounded,
-                                      color: const Color(0xFF1ED760),
-                                      size: 38,
+                                  if (_jamService.canControlPlayback) ...[
+                                    IconButton(
+                                      icon: Icon(
+                                        session.isPlaying ? Icons.pause_circle_filled_rounded : Icons.play_circle_filled_rounded,
+                                        color: const Color(0xFF1ED760),
+                                        size: 38,
+                                      ),
+                                      onPressed: _jamService.togglePlayPause,
                                     ),
-                                    onPressed: _jamService.togglePlayPause,
-                                  ),
-                                  IconButton(
-                                    icon: const Icon(Icons.skip_next_rounded, color: Colors.white, size: 28),
-                                    onPressed: _jamService.playNextTrack,
-                                  ),
+                                    IconButton(
+                                      icon: const Icon(Icons.skip_next_rounded, color: Colors.white, size: 28),
+                                      onPressed: _jamService.playNextTrack,
+                                    ),
+                                  ] else ...[
+                                    const Tooltip(
+                                      message: "Host controls playback",
+                                      child: Icon(Icons.lock_outline_rounded, color: Colors.white38, size: 20),
+                                    ),
+                                  ],
                                 ],
                               ),
                             ],
@@ -657,7 +674,7 @@ class _JamSessionModalState extends ConsumerState<JamSessionModal> {
                               if (_isSearching)
                                 const Center(child: Padding(padding: EdgeInsets.all(12.0), child: CircularProgressIndicator(color: Color(0xFF1ED760), strokeWidth: 2)))
                               else if (_searchResults.isNotEmpty) ...[
-                                ..._searchResults.take(5).map((t) => _buildAddTrackTile(t.title, t.artist, t.artworkUrl)),
+                                ..._searchResults.take(5).map((t) => _buildAddTrackTile(t.title, t.artist, t.artworkUrl, audioUrl: t.fullStreamUrl ?? t.previewUrl)),
                               ] else ...[
                                 const Text("Popular Picks to Queue:", style: TextStyle(color: Colors.white54, fontSize: 11)),
                                 const SizedBox(height: 8),
@@ -695,37 +712,39 @@ class _JamSessionModalState extends ConsumerState<JamSessionModal> {
 
                       const SizedBox(height: 24),
 
-                      // Guest Controls Toggle
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF242424),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.tune_rounded, color: Colors.white70, size: 20),
-                            const SizedBox(width: 12),
-                            const Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text("Allow guests to control", style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
-                                  Text("Guests can pause, skip, and reorder songs", style: TextStyle(color: Colors.white38, fontSize: 11)),
-                                ],
+                      // Guest Controls Toggle & End Jam (Host Only)
+                      if (session.isHost) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF242424),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.tune_rounded, color: Colors.white70, size: 20),
+                              const SizedBox(width: 12),
+                              const Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text("Allow guests to control", style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+                                    Text("Guests can pause, skip, and reorder songs", style: TextStyle(color: Colors.white38, fontSize: 11)),
+                                  ],
+                                ),
                               ),
-                            ),
-                            Switch(
-                              value: session.allowGuestControl,
-                              activeTrackColor: const Color(0xFF1ED760),
-                              onChanged: _jamService.toggleGuestControl,
-                            ),
-                          ],
+                              Switch(
+                                value: session.allowGuestControl,
+                                activeTrackColor: const Color(0xFF1ED760),
+                                onChanged: _jamService.toggleGuestControl,
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 20),
+                        const SizedBox(height: 20),
+                      ],
 
-                      // End Jam Button
+                      // End / Leave Jam Button
                       SizedBox(
                         width: double.infinity,
                         height: 48,
@@ -734,13 +753,24 @@ class _JamSessionModalState extends ConsumerState<JamSessionModal> {
                             side: const BorderSide(color: Color(0xFFE91429), width: 1.2),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
                           ),
-                          onPressed: _confirmEndJam,
-                          child: const Row(
+                          onPressed: session.isHost
+                              ? _confirmEndJam
+                              : () {
+                                  _jamService.leaveJam();
+                                  Navigator.pop(context);
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text("Left Jam session")),
+                                  );
+                                },
+                          child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Icon(Icons.power_settings_new_rounded, color: Color(0xFFE91429), size: 18),
-                              SizedBox(width: 8),
-                              Text("END JAM SESSION", style: TextStyle(color: Color(0xFFE91429), fontWeight: FontWeight.bold, fontSize: 13)),
+                              const Icon(Icons.power_settings_new_rounded, color: Color(0xFFE91429), size: 18),
+                              const SizedBox(width: 8),
+                              Text(
+                                session.isHost ? "END JAM SESSION" : "LEAVE JAM SESSION",
+                                style: const TextStyle(color: Color(0xFFE91429), fontWeight: FontWeight.bold, fontSize: 13),
+                              ),
                             ],
                           ),
                         ),
@@ -847,19 +877,26 @@ class _JamSessionModalState extends ConsumerState<JamSessionModal> {
               ],
             ),
           ),
-          IconButton(
-            icon: const Icon(Icons.remove_circle_outline, color: Colors.white38, size: 18),
-            onPressed: () => _jamService.removeSongFromQueue(idx),
-          ),
+          if (_jamService.canControlPlayback)
+            IconButton(
+              icon: const Icon(Icons.remove_circle_outline, color: Colors.white38, size: 18),
+              onPressed: () => _jamService.removeSongFromQueue(idx),
+            ),
         ],
       ),
     );
   }
 
-  Widget _buildAddTrackTile(String title, String artist, String artworkUrl) {
+  Widget _buildAddTrackTile(String title, String artist, String artworkUrl, {String? audioUrl}) {
     return InkWell(
       onTap: () {
-        _jamService.addSongToQueue(title: title, artist: artist, artworkUrl: artworkUrl);
+        HapticFeedback.selectionClick();
+        _jamService.addSongToQueue(
+          title: title,
+          artist: artist,
+          artworkUrl: artworkUrl,
+          audioUrl: audioUrl,
+        );
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Added "$title" to Jam Queue!'), backgroundColor: const Color(0xFF1ED760), duration: const Duration(seconds: 1)),
         );
@@ -868,11 +905,11 @@ class _JamSessionModalState extends ConsumerState<JamSessionModal> {
         padding: const EdgeInsets.symmetric(vertical: 6.0),
         child: Row(
           children: [
-            ClipRRect(
+            KairoArtworkImage(
+              networkUrl: artworkUrl,
+              width: 34,
+              height: 34,
               borderRadius: BorderRadius.circular(4),
-              child: artworkUrl.isNotEmpty
-                  ? Image.network(artworkUrl, width: 34, height: 34, fit: BoxFit.cover, errorBuilder: (ctx, err, stack) => _fallbackCover())
-                  : _fallbackCover(),
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -897,7 +934,7 @@ class _JamSessionModalState extends ConsumerState<JamSessionModal> {
     List<Map<String, dynamic>> searchMatches = [];
     bool isSearchingUsers = false;
 
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -1030,7 +1067,7 @@ class _JamSessionModalState extends ConsumerState<JamSessionModal> {
                     ...searchMatches.map((u) {
                       final name = u['name'] as String? ?? 'User';
                       final phone = u['phone_number'] as String? ?? '';
-                      final initial = (u['avatar_initial'] as String? ?? name.characters.first).toUpperCase();
+                      final initial = AppTheme.safeInitial(name, existingInitial: u['avatar_initial'] as String?);
                       final colorVal = u['avatar_color'] as int? ?? 0xFF1ED760;
 
                       return Container(
@@ -1100,7 +1137,7 @@ class _JamSessionModalState extends ConsumerState<JamSessionModal> {
           );
         },
       ),
-    );
+    ).whenComplete(searchUserCtrl.dispose);
   }
 
   Widget _fallbackCover() {

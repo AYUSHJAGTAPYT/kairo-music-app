@@ -1,21 +1,25 @@
+import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../theme.dart';
 import '../providers.dart';
 import '../providers/user_session_provider.dart';
 import '../services/jam_service.dart';
 import '../screens/playlist_screen.dart';
 
 class CollaborativePlaylistModal extends ConsumerStatefulWidget {
-  const CollaborativePlaylistModal({super.key});
+  final BuildContext? hostContext;
+
+  const CollaborativePlaylistModal({super.key, this.hostContext});
 
   static Future<void> show(BuildContext context) {
     return showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => const CollaborativePlaylistModal(),
+      builder: (_) => CollaborativePlaylistModal(hostContext: context),
     );
   }
 
@@ -27,6 +31,7 @@ class _CollaborativePlaylistModalState extends ConsumerState<CollaborativePlayli
   final TextEditingController _nameController = TextEditingController(text: "Collaborative Mix");
   final List<Map<String, dynamic>> _collaborators = [];
   final TextEditingController _friendInputController = TextEditingController();
+  Timer? _searchDebounce;
   List<Map<String, dynamic>> _searchResults = [];
   bool _isSearching = false;
   bool _isCreating = false;
@@ -40,12 +45,14 @@ class _CollaborativePlaylistModalState extends ConsumerState<CollaborativePlayli
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _nameController.dispose();
     _friendInputController.dispose();
     super.dispose();
   }
 
-  void _onSearchUser(String query) async {
+  void _onSearchUser(String query) {
+    _searchDebounce?.cancel();
     final clean = query.trim();
     if (clean.isEmpty) {
       setState(() {
@@ -55,13 +62,15 @@ class _CollaborativePlaylistModalState extends ConsumerState<CollaborativePlayli
       return;
     }
     setState(() => _isSearching = true);
-    final results = await JamService.instance.searchRegisteredUsers(clean);
-    if (mounted) {
-      setState(() {
-        _searchResults = results;
-        _isSearching = false;
-      });
-    }
+    _searchDebounce = Timer(const Duration(milliseconds: 300), () async {
+      final results = await JamService.instance.searchRegisteredUsers(clean);
+      if (mounted) {
+        setState(() {
+          _searchResults = results;
+          _isSearching = false;
+        });
+      }
+    });
   }
 
   void _addCollaborator(Map<String, dynamic> user) {
@@ -100,46 +109,54 @@ class _CollaborativePlaylistModalState extends ConsumerState<CollaborativePlayli
   void _createCollaborativePlaylist() async {
     final title = _nameController.text.trim().isNotEmpty ? _nameController.text.trim() : "Collaborative Playlist";
     final user = ref.read(currentUserProvider).value;
-    final userName = user?.name ?? "You";
+    final userName = AppTheme.sanitizeDisplayName(user?.name, fallback: "You");
+    final parentCtx = (widget.hostContext != null && widget.hostContext!.mounted)
+        ? widget.hostContext!
+        : Navigator.of(context, rootNavigator: true).context;
+    final container = ProviderScope.containerOf(parentCtx);
 
     setState(() => _isCreating = true);
-    await Future.delayed(const Duration(milliseconds: 300));
 
-    // Save collaborative playlist in user's library with zero fake tracks
-    ref.read(userPlaylistsProvider.notifier).addPlaylist(
+    await container.read(userPlaylistsProvider.notifier).addPlaylist(
       title,
       type: "collaborative",
       image: "assets/covers/gym_hindi.jpg",
       userName: userName,
     );
 
-    // Save empty initial tracks - ready for members to add real songs
-    await ref.read(currentUserProvider.notifier).savePlaylistTracks(title, []);
+    await container.read(currentUserProvider.notifier).savePlaylistTracks(title, []);
 
     if (!mounted) return;
     Navigator.pop(context);
 
+    final memberNames = [
+      userName,
+      ..._collaborators.map((c) => (c['name'] as String? ?? 'Friend').split(' ').first),
+    ].join(', ');
     final memberCount = _collaborators.length + 1;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Collaborative playlist "$title" created with $memberCount ${memberCount == 1 ? "member" : "members"}!'),
-        backgroundColor: const Color(0xFF1ED760),
-        duration: const Duration(seconds: 2),
-      ),
-    );
 
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => PlaylistScreen(
-          title: title,
-          subtitle: "Collaborative • $memberCount members",
-          coverImage: "assets/covers/gym_hindi.jpg",
-          headerColor: const Color(0xFF1565C0),
-          initialTracks: const [],
+    if (parentCtx.mounted) {
+      ScaffoldMessenger.maybeOf(parentCtx)?.showSnackBar(
+        SnackBar(
+          content: Text('Collaborative playlist "$title" created with $memberCount ${memberCount == 1 ? "member" : "members"}!'),
+          backgroundColor: const Color(0xFF1ED760),
+          duration: const Duration(seconds: 2),
         ),
-      ),
-    );
+      );
+
+      Navigator.push(
+        parentCtx,
+        MaterialPageRoute(
+          builder: (_) => PlaylistScreen(
+            title: title,
+            subtitle: "Collaborative • $memberCount ${memberCount == 1 ? 'member' : 'members'} ($memberNames)",
+            coverImage: "assets/covers/gym_hindi.jpg",
+            headerColor: const Color(0xFF1565C0),
+            initialTracks: const [],
+          ),
+        ),
+      );
+    }
   }
 
   void _shareCollabLink() {
@@ -329,7 +346,7 @@ class _CollaborativePlaylistModalState extends ConsumerState<CollaborativePlayli
                             leading: CircleAvatar(
                               radius: 16,
                               backgroundColor: Color(colorVal),
-                              child: Text(name.characters.first.toUpperCase(), style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 12)),
+                              child: Text(AppTheme.safeInitial(name), style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 12)),
                             ),
                             title: Text(name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
                             subtitle: phone.isNotEmpty ? Text(phone, style: const TextStyle(color: Colors.white54, fontSize: 11)) : null,
@@ -413,7 +430,7 @@ class _CollaborativePlaylistModalState extends ConsumerState<CollaborativePlayli
             height: 32,
             decoration: BoxDecoration(shape: BoxShape.circle, color: color),
             child: Center(
-              child: Text(name[0].toUpperCase(), style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 14)),
+              child: Text(AppTheme.safeInitial(name), style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 14)),
             ),
           ),
           const SizedBox(width: 12),

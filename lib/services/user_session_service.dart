@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -16,6 +17,20 @@ class UserSessionService {
   static const String _legacyAccountsKey = 'spotify_accounts_list_v1';
   static const String _legacyActiveAccountKey = 'spotify_active_account_id_v1';
   static const String _onboardingCompletedKey = 'kairo_has_completed_onboarding_v2';
+  static const String _loggedOutKey = 'kairo_explicit_logout_v1';
+
+  static String _safeInitial(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return 'K';
+    final first = String.fromCharCode(trimmed.runes.first).toUpperCase();
+    return first == 'S' ? 'K' : first;
+  }
+
+  static String _generateSalt() {
+    final rand = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rand.nextInt(256));
+    return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  }
 
   // In-memory cache
   List<UserAccount> _accounts = [];
@@ -75,8 +90,8 @@ class UserSessionService {
 
     // 3. Map into UserAccount instances (preserving all playlists & liked songs)
     if (list.isNotEmpty) {
-      _accounts = list.map((item) {
-        final acc = UserAccount.fromMap(item as Map<String, dynamic>);
+      _accounts = list.whereType<Map>().map((item) {
+        final acc = UserAccount.fromMap(Map<String, dynamic>.from(item));
         var name = acc.name;
         var email = acc.email;
         var initial = acc.avatarInitial;
@@ -88,7 +103,7 @@ class UserSessionService {
           email = email.replaceAll(RegExp(r'spotify\.com', caseSensitive: false), 'kairo.app');
         }
         if (initial == 'S' || initial.isEmpty) {
-          initial = (name.isNotEmpty && name[0].toUpperCase() != 'S') ? name[0].toUpperCase() : 'K';
+          initial = _safeInitial(name);
         }
         final sanitizedPlaylists = acc.playlists.map((pl) {
           final p = Map<String, dynamic>.from(pl);
@@ -121,11 +136,10 @@ class UserSessionService {
     }
 
     // 4. Strict recovery check: ONLY if this device previously completed onboarding
-    // or has genuine user profile data (custom user phone number or downloaded playlists).
-    // NEVER check spotify_device_id, sub_status, audio quality, or sponsorblock here,
-    // as those are auto-generated on first boot for brand-new devices!
-    if (_accounts.isEmpty) {
-      final completedBefore = prefs.getBool(_onboardingCompletedKey) == true;
+    // and was NOT explicitly logged out.
+    final explicitLoggedOut = prefs.getBool(_loggedOutKey) == true;
+    final completedBefore = prefs.getBool(_onboardingCompletedKey) == true;
+    if (_accounts.isEmpty && !explicitLoggedOut) {
       final savedPhone = prefs.getString('kairo_user_phone') ?? prefs.getString('spotify_user_phone');
       final downloadedPlaylists = prefs.getStringList('kairo_downloaded_playlists') ??
           prefs.getStringList('spotify_downloaded_playlists') ?? [];
@@ -135,11 +149,10 @@ class UserSessionService {
           downloadedPlaylists.isNotEmpty;
 
       if (hasGenuinePriorUser) {
-        // Recover existing user's session so they are NEVER locked out on an update
         final savedName = prefs.getString('kairo_user_name') ??
             prefs.getString('spotify_user_name') ??
             'Kairo User';
-        final initial = savedName.isNotEmpty ? savedName[0].toUpperCase() : 'K';
+        final initial = _safeInitial(savedName);
 
         final restoredAccount = UserAccount(
           id: 'usr_primary',
@@ -172,10 +185,10 @@ class UserSessionService {
       }
     }
 
-    // 5. Active account & onboarding resolution
+    // 5. Active account & onboarding resolution (respect explicit logout!)
     var activeId = prefs.getString(_activeAccountKey) ?? prefs.getString(_legacyActiveAccountKey);
 
-    if (_accounts.isNotEmpty) {
+    if (_accounts.isNotEmpty && !explicitLoggedOut && (activeId != null || completedBefore)) {
       UserAccount? matchingAccount;
       if (activeId != null && activeId.isNotEmpty) {
         final found = _accounts.where((a) => a.id == activeId || (activeId == 'usr_default' && a.id == 'usr_primary'));
@@ -190,8 +203,6 @@ class UserSessionService {
       await setCompletedOnboarding(true);
       await _persist();
     } else {
-      // BRAND NEW PHONE / FRESH INSTALL:
-      // Zero accounts and zero prior preferences exist anywhere.
       _activeAccount = null;
       _hasCompletedOnboarding = false;
       await setCompletedOnboarding(false);
@@ -251,12 +262,14 @@ class UserSessionService {
   }) async {
     await init();
 
-    // Generate color from name if not specified
-    final colorVal = avatarColorValue ?? _generateColorForName(name);
-    final cleanName = name.replaceAll(RegExp(r'Spotify\s*User', caseSensitive: false), 'Kairo User').replaceAll(RegExp(r'Spotify', caseSensitive: false), 'Kairo');
-    final initial = (cleanName.trim().isNotEmpty && cleanName.trim()[0].toUpperCase() != 'S')
-        ? cleanName.trim()[0].toUpperCase()
-        : 'K';
+    // Generate color from sanitized name if not specified
+    final cleanName = name
+        .replaceAll(RegExp(r'Spotify\s*User', caseSensitive: false), 'Kairo User')
+        .replaceAll(RegExp(r'Spotify', caseSensitive: false), 'Kairo')
+        .trim();
+    final safeDisplayName = cleanName.isEmpty ? 'Kairo User' : cleanName;
+    final colorVal = avatarColorValue ?? _generateColorForName(safeDisplayName);
+    final initial = _safeInitial(safeDisplayName);
     final id = 'usr_${DateTime.now().millisecondsSinceEpoch}';
 
     final defaultPlaylists = [
@@ -282,15 +295,16 @@ class UserSessionService {
           },
     ];
 
-    final salt = DateTime.now().microsecondsSinceEpoch.toRadixString(16);
+    final salt = _generateSalt();
     final hash = password.isNotEmpty ? UserAccount.hashPassword(password, salt) : '';
 
     final cleanPhone = phoneNumber.trim();
+    final cleanEmail = email.trim();
 
     final newAccount = UserAccount(
       id: id,
-      name: name.trim(),
-      email: email.trim(),
+      name: safeDisplayName,
+      email: cleanEmail,
       phoneNumber: cleanPhone,
       passwordHash: hash,
       passwordSalt: salt,
@@ -307,6 +321,7 @@ class UserSessionService {
     );
 
     final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_loggedOutKey, false);
     await prefs.setString('kairo_user_name', newAccount.name);
     await prefs.setString('spotify_user_name', newAccount.name);
     if (cleanPhone.isNotEmpty) {
@@ -314,7 +329,7 @@ class UserSessionService {
       await prefs.setString('spotify_user_phone', cleanPhone);
     }
 
-    _accounts.removeWhere((a) => a.email.toLowerCase() == email.toLowerCase());
+    _accounts.removeWhere((a) => a.email.trim().toLowerCase() == cleanEmail.toLowerCase());
     _accounts.insert(0, newAccount);
     _activeAccount = newAccount;
 
@@ -330,11 +345,12 @@ class UserSessionService {
 
   Future<bool> login(String email, [String? password]) async {
     await init();
+    final prefs = await SharedPreferences.getInstance();
     final cleanInput = email.trim().toLowerCase();
     final inputDigits = email.replaceAll(RegExp(r'\D'), '');
     final match = _accounts.where((a) {
-      final accEmail = a.email.toLowerCase();
-      final accName = a.name.toLowerCase();
+      final accEmail = a.email.trim().toLowerCase();
+      final accName = a.name.trim().toLowerCase();
       final accPhoneDigits = a.phoneNumber.replaceAll(RegExp(r'\D'), '');
       if (accEmail == cleanInput || accName == cleanInput) return true;
       if (inputDigits.length >= 10 && accPhoneDigits.isNotEmpty) {
@@ -345,11 +361,13 @@ class UserSessionService {
 
     if (match.isNotEmpty) {
       final user = match.first;
-      if (password != null && password.isNotEmpty) {
-        if (!user.verifyPassword(password)) {
+      // Enforce password verification whenever account has a password hash stored
+      if (user.passwordHash.isNotEmpty) {
+        if (password == null || password.isEmpty || !user.verifyPassword(password)) {
           return false;
         }
       }
+      await prefs.setBool(_loggedOutKey, false);
       _activeAccount = user;
       await setCompletedOnboarding(true);
       await _persist();
@@ -361,14 +379,16 @@ class UserSessionService {
       return true;
     }
 
-    // If not found in local cache, restore from Supabase backend
+    // If not found in local cache, restore from Supabase backend (always require non-empty valid password)
     final cloudUser = await _fetchAccountFromCloud(cleanInput);
     if (cloudUser != null) {
-      if (password != null && password.isNotEmpty) {
-        if (!cloudUser.verifyPassword(password)) {
-          return false;
-        }
+      if (cloudUser.passwordHash.isEmpty ||
+          password == null ||
+          password.isEmpty ||
+          !cloudUser.verifyPassword(password)) {
+        return false;
       }
+      await prefs.setBool(_loggedOutKey, false);
       _accounts.removeWhere((a) => a.id == cloudUser.id);
       _accounts.insert(0, cloudUser);
       _activeAccount = cloudUser;
@@ -389,6 +409,8 @@ class UserSessionService {
     await init();
     final match = _accounts.where((a) => a.id == accountId);
     if (match.isNotEmpty) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_loggedOutKey, false);
       _activeAccount = match.first;
       await setCompletedOnboarding(true);
       await _persist();
@@ -397,24 +419,49 @@ class UserSessionService {
 
   Future<void> logout() async {
     await init();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_loggedOutKey, true);
     _activeAccount = null;
     await setCompletedOnboarding(false);
     await _persist();
   }
 
-  /// Permanently deletes user account and personal data (GDPR / Security Audit Compliance)
+  /// Permanently deletes user account and clears associated local & cloud profile rows
   Future<bool> deleteAccount(String accountId) async {
     await init();
     final index = _accounts.indexWhere((a) => a.id == accountId);
     if (index == -1) return false;
 
-    _accounts.removeAt(index);
+    final removed = _accounts.removeAt(index);
+    final prefs = await SharedPreferences.getInstance();
 
     if (_activeAccount?.id == accountId) {
       _activeAccount = _accounts.isNotEmpty ? _accounts.first : null;
+      if (_activeAccount == null) {
+        await prefs.setBool(_loggedOutKey, true);
+        await prefs.remove('kairo_user_name');
+        await prefs.remove('spotify_user_name');
+        await prefs.remove('kairo_user_phone');
+        await prefs.remove('spotify_user_phone');
+        await setCompletedOnboarding(false);
+      } else {
+        SubscriptionService.instance.updateSubscriberProfile(
+          name: _activeAccount!.name,
+          phone: _activeAccount!.phoneNumber,
+        );
+      }
     }
 
     await _persist();
+
+    // Best-effort remote account deletion
+    try {
+      final delUrl = Uri.parse(
+        '${SubscriptionService.kSupabaseUrl}/rest/v1/user_accounts?id=eq.${Uri.encodeQueryComponent(removed.id)}',
+      );
+      await http.delete(delUrl, headers: _supabaseHeaders).timeout(const Duration(seconds: 5));
+    } catch (_) {}
+
     return true;
   }
 
@@ -438,7 +485,7 @@ class UserSessionService {
       phoneNumber: phoneNumber,
       memberId: memberId,
       avatarColorValue: avatarColorValue,
-      avatarInitial: name != null && name.isNotEmpty ? name[0].toUpperCase() : null,
+      avatarInitial: name != null && name.trim().isNotEmpty ? _safeInitial(name) : null,
       favoriteArtists: favoriteArtists,
       favoritePodcasts: favoritePodcasts,
       playlists: playlists,
@@ -497,7 +544,9 @@ class UserSessionService {
           .timeout(const Duration(seconds: 5));
 
       final devId = await SubscriptionService.instance.getDeviceId();
-      final subUrl = Uri.parse('${SubscriptionService.kSupabaseUrl}/rest/v1/subscribers?device_id=eq.$devId');
+      final subUrl = Uri.parse(
+        '${SubscriptionService.kSupabaseUrl}/rest/v1/subscribers?device_id=eq.${Uri.encodeQueryComponent(devId)}',
+      );
       final subPayload = <String, dynamic>{
         'user_name': account.name,
         'user_phone': account.displayPhoneNumber,
@@ -520,7 +569,8 @@ class UserSessionService {
     try {
       final clean = email.trim().toLowerCase();
       final url = Uri.parse(
-          '${SubscriptionService.kSupabaseUrl}/rest/v1/user_accounts?email=eq.$clean&limit=1');
+        '${SubscriptionService.kSupabaseUrl}/rest/v1/user_accounts?email=eq.${Uri.encodeQueryComponent(clean)}&limit=1',
+      );
       final resp = await http.get(url, headers: _supabaseHeaders).timeout(const Duration(seconds: 5));
       if (resp.statusCode == 200) {
         final list = jsonDecode(resp.body) as List<dynamic>;
@@ -573,23 +623,36 @@ class UserSessionService {
     await updateActiveAccount(playlists: currentPlaylists);
   }
 
-  /// Returns user custom created playlists (excluding artist tiles and system liked songs)
+  /// Returns user custom created playlists including blends & collaborative (excluding artist tiles and system liked songs)
   List<Map<String, dynamic>> getUserPlaylists() {
     if (_activeAccount == null) return [];
     return _activeAccount!.playlists
-        .where((p) => p['type'] == 'playlist' && (p['title'] as String? ?? '').toLowerCase() != 'liked songs')
+        .where((p) {
+          final type = (p['type'] as String? ?? 'playlist').toLowerCase();
+          final title = (p['title'] as String? ?? '').trim().toLowerCase();
+          return type != 'artist' && title != 'liked songs' && p['isLiked'] != true;
+        })
         .map((p) => Map<String, dynamic>.from(p))
         .toList();
   }
 
+  static bool _matchesTrack(Map raw, String cleanTitle, String? cleanArtist) {
+    final tTitle = (raw['title'] as String? ?? '').trim().toLowerCase();
+    if (tTitle != cleanTitle) return false;
+    if (cleanArtist == null || cleanArtist.isEmpty) return true;
+    final tArtist = (raw['artist'] as String? ?? '').trim().toLowerCase();
+    return tArtist.isEmpty || tArtist == cleanArtist;
+  }
+
   /// Checks if a track is present in a specific playlist
-  bool isTrackInPlaylist(String playlistTitle, String trackTitle) {
+  bool isTrackInPlaylist(String playlistTitle, String trackTitle, {String? trackArtist}) {
     if (_activeAccount == null) return false;
     final cleanPlaylist = playlistTitle.trim().toLowerCase();
     final cleanTrack = trackTitle.trim().toLowerCase();
+    final cleanArtist = trackArtist?.trim().toLowerCase();
 
     if (cleanPlaylist == 'liked songs') {
-      return isTrackLiked(trackTitle);
+      return isTrackLiked(trackTitle, artist: trackArtist);
     }
 
     final p = _activeAccount!.playlists.firstWhere(
@@ -602,7 +665,7 @@ class UserSessionService {
     if (rawTracks is List) {
       return rawTracks.any((t) {
         if (t is Map) {
-          return (t['title'] as String? ?? '').trim().toLowerCase() == cleanTrack;
+          return _matchesTrack(t, cleanTrack, cleanArtist);
         }
         return false;
       });
@@ -657,8 +720,9 @@ class UserSessionService {
       }
     }
 
+    final cleanArtist = trackArtist.trim().toLowerCase();
     final trackIdx = tracksList.indexWhere(
-      (t) => (t['title'] as String? ?? '').trim().toLowerCase() == cleanTrack,
+      (t) => _matchesTrack(t, cleanTrack, cleanArtist),
     );
 
     bool nowInPlaylist;
@@ -814,10 +878,47 @@ class UserSessionService {
     return newPlaylist;
   }
 
-  bool isTrackLiked(String title) {
+  bool isTrackLiked(String title, {String? artist}) {
     if (_activeAccount == null) return false;
     final lower = title.trim().toLowerCase();
-    return _activeAccount!.likedTracks.any((t) => (t['title'] as String? ?? '').trim().toLowerCase() == lower);
+    final cleanArtist = artist?.trim().toLowerCase();
+    return _activeAccount!.likedTracks.any((t) => _matchesTrack(t, lower, cleanArtist));
+  }
+
+  /// Atomically adds missing tracks to Liked Songs without toggling already-liked ones off
+  Future<int> likeTracksBatch(List<Map<String, dynamic>> tracks) async {
+    await init();
+    if (_activeAccount == null || tracks.isEmpty) return 0;
+
+    final currentLiked = List<Map<String, dynamic>>.from(_activeAccount!.likedTracks);
+    int addedCount = 0;
+
+    for (final raw in tracks) {
+      final title = (raw['title'] as String? ?? '').trim();
+      final artist = (raw['artist'] as String? ?? '').trim();
+      if (title.isEmpty) continue;
+
+      final exists = currentLiked.any((t) => _matchesTrack(t, title.toLowerCase(), artist.toLowerCase()));
+      if (!exists) {
+        currentLiked.insert(0, {
+          "id": "${title}_$artist".toLowerCase().replaceAll(RegExp(r'\s+'), '_'),
+          "title": title,
+          "artist": artist,
+          "album": raw['album'] as String? ?? "Liked Songs",
+          "artworkUrl": raw['artworkUrl'] as String?,
+          "durationSeconds": (raw['durationSeconds'] as num?)?.toInt() ?? 180,
+          "fullStreamUrl": raw['fullStreamUrl'] as String?,
+          "previewUrl": raw['previewUrl'] as String?,
+        });
+        addedCount++;
+      }
+    }
+
+    if (addedCount > 0) {
+      final titles = currentLiked.map((t) => (t['title'] as String? ?? '')).where((s) => s.isNotEmpty).toList();
+      await updateActiveAccount(likedTracks: currentLiked, likedSongTitles: titles);
+    }
+    return addedCount;
   }
 
   Future<bool> toggleLikeTrack({
@@ -840,7 +941,8 @@ class UserSessionService {
     if (_activeAccount == null) return false;
     final currentLiked = List<Map<String, dynamic>>.from(_activeAccount!.likedTracks);
     final lowerTitle = title.trim().toLowerCase();
-    final existingIdx = currentLiked.indexWhere((t) => (t['title'] as String? ?? '').trim().toLowerCase() == lowerTitle);
+    final lowerArtist = artist.trim().toLowerCase();
+    final existingIdx = currentLiked.indexWhere((t) => _matchesTrack(t, lowerTitle, lowerArtist));
 
     bool nowLiked;
     if (existingIdx != -1) {
@@ -848,7 +950,7 @@ class UserSessionService {
       nowLiked = false;
     } else {
       currentLiked.insert(0, {
-        "id": title.toLowerCase().replaceAll(' ', '_'),
+        "id": "${title}_$artist".toLowerCase().replaceAll(RegExp(r'\s+'), '_'),
         "title": title.trim(),
         "artist": artist.trim(),
         "album": album ?? "Liked Songs",
@@ -860,7 +962,7 @@ class UserSessionService {
       nowLiked = true;
     }
 
-    final titles = currentLiked.map((t) => t['title'] as String).toList();
+    final titles = currentLiked.map((t) => (t['title'] as String? ?? '')).where((s) => s.isNotEmpty).toList();
     await updateActiveAccount(likedTracks: currentLiked, likedSongTitles: titles);
     return nowLiked;
   }

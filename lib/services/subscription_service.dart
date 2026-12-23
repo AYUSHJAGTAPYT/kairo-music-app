@@ -56,34 +56,34 @@ class UserSubscription {
   bool get isActive {
     if (state != SubscriptionState.active) return false;
     if (expiryDate == null) return false;
-    if (isClockTampered) return false;
-    final now = SubscriptionService.instance.trustedCurrentTime;
-    return expiryDate!.isAfter(now);
+    if (isClockTampered || SubscriptionService.instance.isClockTampered) {
+      return false;
+    }
+    final nowUtc = SubscriptionService.instance.trustedCurrentTimeUtc;
+    return expiryDate!.toUtc().isAfter(nowUtc);
   }
 
   int get daysRemaining {
     if (expiryDate == null) return 0;
-    final now = SubscriptionService.instance.trustedCurrentTime;
-    final diff = expiryDate!.difference(now);
+    final nowUtc = SubscriptionService.instance.trustedCurrentTimeUtc;
+    final diff = expiryDate!.toUtc().difference(nowUtc);
     if (diff.isNegative) return 0;
     return (diff.inSeconds / 86400).ceil();
   }
 
   String get planDisplayTitle {
     if (!isActive) return 'Free';
-    // Prioritize explicit plan code first
+    final days = daysRemaining;
+    if (days > 365) {
+      final years = (days / 365).toStringAsFixed(1);
+      return 'Premium Multi-Year ($years Yrs)';
+    }
     if (planCode == '1Y') return 'Kairo Premium (1 Year)';
     if (planCode == '6M') return 'Kairo Premium (6 Months)';
     if (planCode == '3M') return 'Kairo Premium (3 Months)';
     if (planCode == '2M') return 'Kairo Premium (2 Months)';
     if (planCode == '1M') return 'Kairo Premium (1 Month)';
 
-    // Fallback to remaining days if planCode is generic or unknown
-    final days = daysRemaining;
-    if (days > 365) {
-      final years = (days / 365).toStringAsFixed(1);
-      return 'Premium Multi-Year ($years Yrs)';
-    }
     if (days > 300) return 'Kairo Premium (1 Year)';
     if (days > 150) return 'Kairo Premium (6 Months)';
     if (days > 75) return 'Kairo Premium (3 Months)';
@@ -172,7 +172,14 @@ class SubscriptionService {
   UserSubscription? _cachedSubscription;
   PlanPriceInfo _pricing = const PlanPriceInfo();
   Timer? _realtimeSyncTimer;
+  Timer? _wsReconnectTimer;
+  Timer? _wsHeartbeatTimer;
   WebSocket? _realtimeWs;
+  bool _isConnectingWs = false;
+  bool _isSyncingProfile = false;
+  bool _lastSyncOnline = true;
+  int _wsReconnectAttempts = 0;
+  Future<UserSubscription>? _inFlightRefresh;
 
   // Trusted Atomic Time & Anti-Clock Rollback State
   Duration _serverTimeOffset = Duration.zero;
@@ -185,6 +192,7 @@ class SubscriptionService {
   UserSubscription? get currentSubscription => _cachedSubscription;
   PlanPriceInfo get pricing => _pricing;
   bool get isClockTampered => _isClockTampered;
+  bool get isOffline => !_lastSyncOnline;
 
   @visibleForTesting
   void setMockSubscription(UserSubscription? sub) => _cachedSubscription = sub;
@@ -197,12 +205,29 @@ class SubscriptionService {
     return now;
   }
 
+  DateTime get trustedCurrentTimeUtc {
+    final nowUtc = DateTime.now().toUtc();
+    if (_hasServerTimeSynced) {
+      return nowUtc.add(_serverTimeOffset);
+    }
+    return nowUtc;
+  }
+
   Map<String, String> get _headers => {
         'apikey': kSupabaseAnonKey,
         'Authorization': 'Bearer $kSupabaseAnonKey',
         'Content-Type': 'application/json',
         'Prefer': 'return=representation,resolution=merge-duplicates',
       };
+
+  static bool _constantTimeEquals(String a, String b) {
+    if (a.length != b.length) return false;
+    int diff = 0;
+    for (int i = 0; i < a.length; i++) {
+      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return diff == 0;
+  }
 
   /// Computes a tamper-evident HMAC-SHA256 signature seal for the local cache
   static String _computeStateSeal({
@@ -222,11 +247,14 @@ class SubscriptionService {
     final dateStr = headers['date'] ?? headers['Date'];
     if (dateStr != null && dateStr.isNotEmpty) {
       try {
-        final serverTime = HttpDate.parse(dateStr);
-        _serverTimeOffset = serverTime.toUtc().difference(DateTime.now().toUtc());
+        final serverTime = HttpDate.parse(dateStr).toUtc();
+        _serverTimeOffset = serverTime.difference(DateTime.now().toUtc());
         _hasServerTimeSynced = true;
         _isClockTampered = false;
-        _lastKnownEpoch = max(_lastKnownEpoch, DateTime.now().millisecondsSinceEpoch);
+        _lastKnownEpoch = max(_lastKnownEpoch, serverTime.millisecondsSinceEpoch);
+        if (_cachedSubscription != null && _cachedSubscription!.isClockTampered) {
+          _cachedSubscription = _cachedSubscription!.copyWith(isClockTampered: false);
+        }
       } catch (e) {
         debugPrint('Server date parse error: $e');
       }
@@ -236,13 +264,16 @@ class SubscriptionService {
   /// Retrieves the permanent device ID or generates a consistent unique hardware token
   Future<String> getDeviceId() async {
     final prefs = await SharedPreferences.getInstance();
-    String? devId = prefs.getString('spotify_device_id');
+    String? devId = prefs.getString('kairo_device_id') ?? prefs.getString('spotify_device_id');
     if (devId == null || devId.trim().isEmpty) {
-      final rand = Random();
+      final rand = Random.secure();
       final part1 = rand.nextInt(0xFFFFFF).toRadixString(16).toUpperCase().padLeft(6, '0');
       final part2 = rand.nextInt(0xFFFFFF).toRadixString(16).toUpperCase().padLeft(6, '0');
       devId = 'SP-$part1-$part2';
+      await prefs.setString('kairo_device_id', devId);
       await prefs.setString('spotify_device_id', devId);
+    } else if (prefs.getString('kairo_device_id') == null) {
+      await prefs.setString('kairo_device_id', devId);
     }
     return devId;
   }
@@ -262,51 +293,49 @@ class SubscriptionService {
     }
     final userPhone = prefs.getString('kairo_user_phone') ?? prefs.getString('spotify_user_phone') ?? '';
     final storedSeal = prefs.getString('kairo_sub_seal') ?? prefs.getString('spotify_sub_seal') ?? '';
-    _lastKnownEpoch = prefs.getInt('kairo_last_known_epoch') ?? prefs.getInt('spotify_last_known_epoch') ?? 0;
+    final savedEpochFloor = prefs.getInt('kairo_last_known_epoch') ?? prefs.getInt('spotify_last_known_epoch') ?? 0;
+    final sealEpoch = prefs.getInt('kairo_sub_seal_epoch') ?? savedEpochFloor;
 
-    final currentEpoch = DateTime.now().millisecondsSinceEpoch;
+    _lastKnownEpoch = savedEpochFloor;
+    _isClockTampered = false;
+    final currentEpoch = DateTime.now().toUtc().millisecondsSinceEpoch;
 
-    // 1. Clock Rollback Detection: If phone clock is > 2 minutes earlier than our recorded epoch floor
-    if (_lastKnownEpoch > 0 && currentEpoch < _lastKnownEpoch - 120000) {
+    // 1. Clock Rollback Detection: Compare against savedEpochFloor before advancing floor
+    if (savedEpochFloor > 0 && currentEpoch < savedEpochFloor - 120000) {
       _isClockTampered = true;
       debugPrint('SECURITY SHIELD: Clock rollback detected! (System time rolled back in past)');
     } else {
-      _lastKnownEpoch = max(_lastKnownEpoch, currentEpoch);
-      await prefs.setInt('spotify_last_known_epoch', _lastKnownEpoch);
+      _lastKnownEpoch = max(savedEpochFloor, currentEpoch);
+      await prefs.setInt('kairo_last_known_epoch', _lastKnownEpoch);
     }
 
     DateTime? expiryDate;
     if (expiryIso != null && expiryIso.isNotEmpty) {
-      expiryDate = DateTime.tryParse(expiryIso)?.toLocal();
+      expiryDate = DateTime.tryParse(expiryIso)?.toUtc();
     }
 
-    // 2. Cryptographic State Seal Verification
+    // 2. Cryptographic State Seal Verification against immutable sealEpoch signed at persist time
     bool isSealValid = false;
-    if (statusStr == 'ACTIVE' && expiryIso != null) {
+    if (statusStr == 'ACTIVE' && expiryIso != null && expiryIso.isNotEmpty && storedSeal.isNotEmpty) {
       final expectedSeal = _computeStateSeal(
         deviceId: devId,
         status: statusStr,
         expiryIso: expiryIso,
         planCode: planCode,
-        epochFloor: _lastKnownEpoch,
+        epochFloor: sealEpoch,
       );
-      if (storedSeal.isNotEmpty) {
-        isSealValid = (storedSeal == expectedSeal);
-      } else {
-        // Legacy migration: seal will be generated on next persist
-        isSealValid = true;
-      }
+      isSealValid = _constantTimeEquals(storedSeal, expectedSeal);
     }
 
     SubscriptionState state = SubscriptionState.none;
     if (statusStr == 'ACTIVE') {
-      if (isSealValid && !_isClockTampered && expiryDate != null && expiryDate.isAfter(trustedCurrentTime)) {
+      if (isSealValid && !_isClockTampered && expiryDate != null && expiryDate.isAfter(trustedCurrentTimeUtc)) {
         state = SubscriptionState.active;
       } else {
         // Corrupted XML or tampered state -> force EXPIRED
         state = SubscriptionState.expired;
-        if (!isSealValid && storedSeal.isNotEmpty) {
-          debugPrint('SECURITY SHIELD: Local state seal tampered or forged! Resetting cache.');
+        if (!isSealValid) {
+          debugPrint('SECURITY SHIELD: Local state seal invalid or forged! Resetting cache.');
         }
       }
     } else if (statusStr == 'REVOKED') {
@@ -318,7 +347,7 @@ class SubscriptionService {
     _cachedSubscription = UserSubscription(
       deviceId: devId,
       state: state,
-      expiryDate: expiryDate,
+      expiryDate: expiryDate?.toLocal(),
       planCode: planCode,
       licenseKey: licenseKey,
       userName: userName,
@@ -326,7 +355,7 @@ class SubscriptionService {
       isClockTampered: _isClockTampered,
     );
 
-    // 3. Fast synchronous live synchronization with Supabase on startup
+    // 3. Fast synchronous live synchronization with Supabase on startup (offline keeps verified _cachedSubscription active)
     try {
       await refreshSubscriptionState().timeout(const Duration(seconds: 4));
     } catch (_) {}
@@ -337,23 +366,38 @@ class SubscriptionService {
   }
 
   /// Starts Supabase Realtime WebSocket listener & high-frequency polling watchdog
-  void startRealtimeSync() async {
+  void startRealtimeSync() {
     _realtimeSyncTimer?.cancel();
     _connectRealtimeWebSocket();
 
-    // 6-second active watchdog: ensures changes made by Admin (such as Revoke or Unrevoke) take effect instantly
-    _realtimeSyncTimer = Timer.periodic(const Duration(seconds: 6), (_) async {
+    // 12-second active watchdog (only syncs when needed and avoids overlapping requests)
+    _realtimeSyncTimer = Timer.periodic(const Duration(seconds: 12), (_) async {
       await refreshSubscriptionState();
     });
   }
 
+  void _scheduleWsReconnect() {
+    _wsReconnectTimer?.cancel();
+    _wsHeartbeatTimer?.cancel();
+    _wsReconnectAttempts = min(_wsReconnectAttempts + 1, 5);
+    final delaySecs = min(5 * (1 << (_wsReconnectAttempts - 1)), 60);
+    _wsReconnectTimer = Timer(Duration(seconds: delaySecs), _connectRealtimeWebSocket);
+  }
+
   void _connectRealtimeWebSocket() async {
+    if (_isConnectingWs) return;
+    _isConnectingWs = true;
     final devId = await getDeviceId();
     try {
+      _wsHeartbeatTimer?.cancel();
+      await _realtimeWs?.close();
+      _realtimeWs = null;
+
       final wsUrl = Uri.parse(
         'wss://jqzrcymlpakwncrsnuxp.supabase.co/realtime/v1/websocket?apikey=$kSupabaseAnonKey&vsn=1.0.0',
       );
       _realtimeWs = await WebSocket.connect(wsUrl.toString()).timeout(const Duration(seconds: 5));
+      _wsReconnectAttempts = 0;
       debugPrint("SubscriptionService: Connected to Supabase Realtime WebSocket");
 
       // Join subscribers topic for this device
@@ -391,6 +435,18 @@ class SubscriptionService {
       });
       _realtimeWs!.add(configJoinMsg);
 
+      // Keep Phoenix Realtime connection alive cleanly
+      _wsHeartbeatTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+        try {
+          _realtimeWs?.add(jsonEncode({
+            "topic": "phoenix",
+            "event": "heartbeat",
+            "payload": {},
+            "ref": "hb_${DateTime.now().millisecondsSinceEpoch}",
+          }));
+        } catch (_) {}
+      });
+
       _realtimeWs!.listen((data) {
         try {
           final msg = jsonDecode(data as String) as Map<String, dynamic>;
@@ -398,22 +454,21 @@ class SubscriptionService {
           if (payload != null && payload['data'] != null) {
             final table = payload['data']['table'];
             if (table == 'subscribers') {
-              debugPrint("REALTIME WS: subscriber updated in cloud -> refreshing state immediately!");
               refreshSubscriptionState();
             } else if (table == 'app_config') {
-              debugPrint("REALTIME WS: app_config updated in cloud -> refreshing pricing & broadcast announcement!");
               fetchPricingConfig();
             }
           }
         } catch (_) {}
       }, onDone: () {
-        debugPrint("SubscriptionService: Realtime WS closed, reconnecting in 5s");
-        Future.delayed(const Duration(seconds: 5), _connectRealtimeWebSocket);
-      }, onError: (err) {
-        debugPrint("SubscriptionService: Realtime WS error: $err");
+        _scheduleWsReconnect();
+      }, onError: (_) {
+        _scheduleWsReconnect();
       });
-    } catch (e) {
-      debugPrint("SubscriptionService: WS connection attempt error: $e");
+    } catch (_) {
+      _scheduleWsReconnect();
+    } finally {
+      _isConnectingWs = false;
     }
   }
 
@@ -438,17 +493,44 @@ class SubscriptionService {
   }
 
   /// Fetches live subscriber status from Supabase and synchronizes server time
-  Future<UserSubscription> refreshSubscriptionState() async {
+  Future<UserSubscription> refreshSubscriptionState() {
+    if (_inFlightRefresh != null) return _inFlightRefresh!;
+    final future = _doRefreshSubscriptionState();
+    _inFlightRefresh = future;
+    future.whenComplete(() {
+      if (identical(_inFlightRefresh, future)) {
+        _inFlightRefresh = null;
+      }
+    });
+    return future;
+  }
+
+  Future<UserSubscription> _doRefreshSubscriptionState() async {
     final devId = await getDeviceId();
     try {
-      final url = Uri.parse('$kSupabaseUrl/rest/v1/subscribers?device_id=eq.$devId&limit=1');
+      final url = Uri.parse(
+        '$kSupabaseUrl/rest/v1/subscribers?device_id=eq.${Uri.encodeQueryComponent(devId)}&limit=1',
+      );
       final resp = await _client.get(url, headers: _headers).timeout(const Duration(seconds: 6));
 
       // Synchronize atomic server clock from response headers
       _syncServerTimeFromHeaders(resp.headers);
+      _lastSyncOnline = true;
 
       if (resp.statusCode == 200) {
         final list = jsonDecode(resp.body) as List<dynamic>;
+        final prefs = await SharedPreferences.getInstance();
+        final pendingKey = prefs.getString('kairo_pending_offline_voucher') ?? '';
+
+        // If user activated a valid voucher offline earlier, sync it with Supabase before letting
+        // server EXPIRED or empty rows overwrite the offline entitlement.
+        if (pendingKey.isNotEmpty) {
+          final synced = await _syncPendingOfflineVoucher(prefs, pendingKey, devId);
+          if (synced != null) {
+            return synced;
+          }
+        }
+
         if (list.isNotEmpty) {
           final data = list.first as Map<String, dynamic>;
           final statusRaw = (data['status'] as String? ?? 'EXPIRED').toUpperCase();
@@ -458,7 +540,6 @@ class SubscriptionService {
           final remoteName = (data['user_name'] as String? ?? '').trim();
           final remotePhone = (data['user_phone'] as String? ?? '').trim();
 
-          final prefs = await SharedPreferences.getInstance();
           final localName = (prefs.getString('kairo_user_name') ?? prefs.getString('spotify_user_name') ?? '').trim();
           final localPhone = (prefs.getString('kairo_user_phone') ?? prefs.getString('spotify_user_phone') ?? '').trim();
 
@@ -477,19 +558,19 @@ class SubscriptionService {
               : (remoteName.isNotEmpty ? remoteName : (localName.isNotEmpty ? localName : 'Kairo User'));
           final effectivePhone = localPhone.isNotEmpty ? localPhone : remotePhone;
 
-          // If local has genuine user registration details but Supabase was generic or empty, sync them!
-          if (hasCustomLocal && (isGenericRemote || (remotePhone.isEmpty && localPhone.isNotEmpty))) {
-            updateSubscriberProfile(name: localName, phone: effectivePhone);
+          // If local has genuine user registration details but Supabase was generic or empty, sync them once cleanly
+          if (!_isSyncingProfile && hasCustomLocal && (isGenericRemote || (remotePhone.isEmpty && localPhone.isNotEmpty))) {
+            unawaited(updateSubscriberProfile(name: localName, phone: effectivePhone));
           }
 
           DateTime? expiryDate;
           if (expiryIso != null && expiryIso.isNotEmpty) {
-            expiryDate = DateTime.tryParse(expiryIso)?.toLocal();
+            expiryDate = DateTime.tryParse(expiryIso)?.toUtc();
           }
 
           SubscriptionState state = SubscriptionState.expired;
           if (statusRaw == 'ACTIVE') {
-            if (expiryDate != null && expiryDate.isAfter(trustedCurrentTime)) {
+            if (expiryDate != null && expiryDate.isAfter(trustedCurrentTimeUtc)) {
               state = SubscriptionState.active;
             } else {
               state = SubscriptionState.expired;
@@ -504,7 +585,7 @@ class SubscriptionService {
           final updated = UserSubscription(
             deviceId: devId,
             state: state,
-            expiryDate: expiryDate,
+            expiryDate: expiryDate?.toLocal(),
             planCode: planCode,
             licenseKey: key,
             userName: effectiveName,
@@ -535,11 +616,12 @@ class SubscriptionService {
 
           return updated;
         } else {
-          // Device not registered yet; register with EXPIRED status so Admin can see it on radar
+          // Device not registered yet; register with EXPIRED status unless active offline key exists
           await _registerNewDevice(devId);
         }
       }
     } catch (e) {
+      _lastSyncOnline = false;
       debugPrint('Subscription network sync error: $e');
     }
 
@@ -550,9 +632,62 @@ class SubscriptionService {
         );
   }
 
-  /// Registers a newly installed device on Supabase with EXPIRED status so admin sees it in Live Feed
+  Future<UserSubscription?> _syncPendingOfflineVoucher(
+    SharedPreferences prefs,
+    String cleanKey,
+    String devId,
+  ) async {
+    try {
+      final rpcUrl = Uri.parse('$kSupabaseUrl/rest/v1/rpc/redeem_voucher');
+      final resp = await _client
+          .post(
+            rpcUrl,
+            headers: _headers,
+            body: jsonEncode({
+              'p_key': cleanKey,
+              'p_device_id': devId,
+              'p_user_name': _cachedSubscription?.userName ?? 'Kairo Member',
+              'p_user_phone': _cachedSubscription?.userPhone ?? '',
+              'p_device_model': 'Android Phone',
+            }),
+          )
+          .timeout(const Duration(seconds: 6));
+
+      if (resp.statusCode == 200) {
+        await prefs.remove('kairo_pending_offline_voucher');
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        if (data['success'] == true) {
+          final expiryIso = data['expiry_date'] as String?;
+          final expiryDate = expiryIso != null ? DateTime.tryParse(expiryIso)?.toUtc() : null;
+          if (expiryDate != null) {
+            final updated = UserSubscription(
+              deviceId: devId,
+              state: SubscriptionState.active,
+              expiryDate: expiryDate.toLocal(),
+              planCode: data['plan_code'] as String? ?? (_cachedSubscription?.planCode ?? '1M'),
+              licenseKey: cleanKey,
+              userName: _cachedSubscription?.userName ?? 'Kairo Member',
+              userPhone: _cachedSubscription?.userPhone ?? '',
+              isClockTampered: false,
+            );
+            await _persistSubscription(updated);
+            _cachedSubscription = updated;
+            _subscriptionController.add(updated);
+            return updated;
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Registers a newly installed device on Supabase with EXPIRED status unless an active verified license exists locally
   Future<void> _registerNewDevice(String devId) async {
     try {
+      final hasLocalActive = _cachedSubscription?.isActive == true && (_cachedSubscription?.licenseKey ?? '').isNotEmpty;
+      if (hasLocalActive) {
+        return;
+      }
       final prefs = await SharedPreferences.getInstance();
       final localName = (prefs.getString('kairo_user_name') ?? prefs.getString('spotify_user_name') ?? '').trim();
       final localPhone = (prefs.getString('kairo_user_phone') ?? prefs.getString('spotify_user_phone') ?? '').trim();
@@ -636,9 +771,11 @@ class SubscriptionService {
     final devId = await getDeviceId();
     final prefs = await SharedPreferences.getInstance();
 
-    // 0. Anti-Brute-Force & Abuse Throttling Gate
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final lockoutUntil = prefs.getInt('spotify_voucher_lockout_until') ?? 0;
+    // 0. Anti-Brute-Force & Abuse Throttling Gate (unified kairo_* keys)
+    final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+    final lockoutUntil = prefs.getInt('kairo_voucher_lockout_until') ??
+        prefs.getInt('spotify_voucher_lockout_until') ??
+        0;
     if (nowMs < lockoutUntil) {
       final remainingMins = ((lockoutUntil - nowMs) / 60000).ceil();
       return RedemptionResult(
@@ -648,6 +785,7 @@ class SubscriptionService {
     }
 
     // 1. Primary: Server-Side Truth via Atomic Supabase RPC
+    bool serverReached = false;
     try {
       final rpcUrl = Uri.parse('$kSupabaseUrl/rest/v1/rpc/redeem_voucher');
       final resp = await _client
@@ -662,22 +800,29 @@ class SubscriptionService {
               'p_device_model': 'Android Phone',
             }),
           )
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 6));
 
       _syncServerTimeFromHeaders(resp.headers);
 
       if (resp.statusCode == 200) {
+        serverReached = true;
         final data = jsonDecode(resp.body) as Map<String, dynamic>;
         if (data['success'] == true) {
           final planCode = data['plan_code'] as String? ?? '1M';
-          final expiryIso = data['expiry_date'] as String;
-          final expiryDate = DateTime.parse(expiryIso).toLocal();
+          final expiryIso = data['expiry_date'] as String? ?? '';
+          final parsedExpiry = DateTime.tryParse(expiryIso)?.toUtc();
+          if (parsedExpiry == null) {
+            return const RedemptionResult(
+              success: false,
+              message: 'Unexpected server response format. Please retry.',
+            );
+          }
           final daysRemaining = (data['days_remaining'] as num?)?.toInt() ?? 30;
 
           final updated = UserSubscription(
             deviceId: devId,
             state: SubscriptionState.active,
-            expiryDate: expiryDate,
+            expiryDate: parsedExpiry.toLocal(),
             planCode: planCode,
             licenseKey: cleanKey,
             userName: _cachedSubscription?.userName ?? 'Kairo Member',
@@ -690,15 +835,19 @@ class SubscriptionService {
           _subscriptionController.add(updated);
 
           // Reset failed attempts on success
+          await prefs.remove('kairo_failed_voucher_attempts');
           await prefs.remove('spotify_failed_voucher_attempts');
+          await prefs.remove('kairo_voucher_lockout_until');
           await prefs.remove('spotify_voucher_lockout_until');
+          await prefs.remove('kairo_pending_offline_voucher');
 
-          // Record key locally to prevent replay
-          final redeemedHistory = prefs.getStringList('kairo_redeemed_keys') ?? prefs.getStringList('spotify_redeemed_keys') ?? [];
-          if (!redeemedHistory.contains(cleanKey)) {
-            redeemedHistory.add(cleanKey);
-            await prefs.setStringList('kairo_redeemed_keys', redeemedHistory);
-          }
+          // Record key locally to prevent replay (merge legacy + current)
+          final redeemedHistory = <String>{
+            ...?prefs.getStringList('kairo_redeemed_keys'),
+            ...?prefs.getStringList('spotify_redeemed_keys'),
+            cleanKey,
+          }.toList();
+          await prefs.setStringList('kairo_redeemed_keys', redeemedHistory);
 
           return RedemptionResult(
             success: true,
@@ -707,7 +856,7 @@ class SubscriptionService {
             planCode: planCode,
           );
         } else {
-          _recordFailedAttempt(prefs, nowMs);
+          await _recordFailedAttempt(prefs, nowMs);
           return RedemptionResult(
             success: false,
             message: data['error'] as String? ?? 'Voucher redemption rejected by server.',
@@ -718,8 +867,18 @@ class SubscriptionService {
       debugPrint('Supabase RPC redemption network error: $e');
     }
 
-    // 2. Offline Anti-Replay Gate
-    final redeemedHistory = prefs.getStringList('kairo_redeemed_keys') ?? prefs.getStringList('spotify_redeemed_keys') ?? [];
+    if (serverReached) {
+      return const RedemptionResult(
+        success: false,
+        message: 'Voucher rejected by server.',
+      );
+    }
+
+    // 2. Offline Anti-Replay Gate (check unified union of legacy + current keys)
+    final redeemedHistory = <String>{
+      ...?prefs.getStringList('kairo_redeemed_keys'),
+      ...?prefs.getStringList('spotify_redeemed_keys'),
+    }.toList();
     if (redeemedHistory.contains(cleanKey)) {
       return const RedemptionResult(
         success: false,
@@ -727,17 +886,17 @@ class SubscriptionService {
       );
     }
 
-    // 3. Offline HMAC Cryptographic Verification
+    // 3. Offline HMAC Cryptographic Verification (with strict format, plan allowlist, expiry check)
     final isValidOffline = _verifyKeySignature(cleanKey, devId);
     if (!isValidOffline) {
       await _recordFailedAttempt(prefs, nowMs);
       return const RedemptionResult(
         success: false,
-        message: 'Invalid or unregistered voucher key.',
+        message: 'Invalid or expired voucher key.',
       );
     }
 
-    // Determine strict duration from plan code
+    // Determine strict duration from plan code without downgrading existing longer plan
     int months = 1;
     String planCode = '1M';
     if (cleanKey.contains('-1Y-') || cleanKey.contains('-12M-')) {
@@ -754,38 +913,38 @@ class SubscriptionService {
       planCode = '2M';
     }
 
-    // Base date starts from existing expiry if currently active, or trusted current time
-    DateTime baseDate = trustedCurrentTime;
+    DateTime baseDate = trustedCurrentTimeUtc;
     if (_cachedSubscription != null &&
         _cachedSubscription!.isActive &&
         _cachedSubscription!.expiryDate != null) {
-      baseDate = _cachedSubscription!.expiryDate!;
+      baseDate = _cachedSubscription!.expiryDate!.toUtc();
     }
     final expiryDate = baseDate.add(Duration(days: months * 30));
-    final daysRemaining = expiryDate.difference(trustedCurrentTime).inDays;
+    final daysRemaining = expiryDate.difference(trustedCurrentTimeUtc).inDays;
 
     final updated = UserSubscription(
       deviceId: devId,
       state: SubscriptionState.active,
-      expiryDate: expiryDate,
+      expiryDate: expiryDate.toLocal(),
       planCode: planCode,
       licenseKey: cleanKey,
       userName: _cachedSubscription?.userName ?? 'Kairo Member',
       userPhone: _cachedSubscription?.userPhone ?? '',
-      isClockTampered: false,
+      isClockTampered: _isClockTampered,
     );
 
     await _persistSubscription(updated);
+    await prefs.setString('kairo_pending_offline_voucher', cleanKey);
     _cachedSubscription = updated;
     _subscriptionController.add(updated);
 
-    // Reset failed attempts
     await prefs.remove('kairo_failed_voucher_attempts');
     await prefs.remove('spotify_failed_voucher_attempts');
+    await prefs.remove('kairo_voucher_lockout_until');
     await prefs.remove('spotify_voucher_lockout_until');
 
     redeemedHistory.add(cleanKey);
-    await prefs.setStringList('spotify_redeemed_keys', redeemedHistory);
+    await prefs.setStringList('kairo_redeemed_keys', redeemedHistory);
 
     return RedemptionResult(
       success: true,
@@ -797,7 +956,10 @@ class SubscriptionService {
 
   /// Increments failed voucher count and activates 30-min lockout after 5 failures
   Future<void> _recordFailedAttempt(SharedPreferences prefs, int nowMs) async {
-    final failed = (prefs.getInt('kairo_failed_voucher_attempts') ?? prefs.getInt('spotify_failed_voucher_attempts') ?? 0) + 1;
+    final failed = (prefs.getInt('kairo_failed_voucher_attempts') ??
+            prefs.getInt('spotify_failed_voucher_attempts') ??
+            0) +
+        1;
     if (failed >= 5) {
       await prefs.setInt('kairo_voucher_lockout_until', nowMs + 1800000); // 30 minutes
       await prefs.setInt('kairo_failed_voucher_attempts', 0);
@@ -814,30 +976,44 @@ class SubscriptionService {
 
   /// Verifies HMAC-SHA256 signature offline for device-bound or master keys
   bool _verifyKeySignature(String key, String deviceId) {
-    // Format: SP-<planCode>-<yyyymmdd>-<sig8>
+    // Strict Format: SP-<planCode>-<yyyymmdd>-<sig8> (4 segments exact, prevents trailing replay)
     final parts = key.split('-');
-    if (parts.length < 4) return false;
+    if (parts.length != 4) return false;
     if (parts[0] != 'SP') return false;
 
     final planCode = parts[1];
-    final dateStr = parts[2];
-    final expectedSig = parts[3];
+    const allowedPlans = {'1M', '2M', '3M', '6M', '1Y', '12M'};
+    if (!allowedPlans.contains(planCode)) return false;
 
-    // Check device-specific payload first: cleanDev|planCode|yyyymmdd
+    final dateStr = parts[2];
+    if (!RegExp(r'^\d{8}$').hasMatch(dateStr)) return false;
+    final year = int.tryParse(dateStr.substring(0, 4));
+    final month = int.tryParse(dateStr.substring(4, 6));
+    final day = int.tryParse(dateStr.substring(6, 8));
+    if (year == null || month == null || day == null || month < 1 || month > 12 || day < 1 || day > 31) {
+      return false;
+    }
+    final keyValidUntil = DateTime.utc(year, month, day, 23, 59, 59);
+    if (trustedCurrentTimeUtc.isAfter(keyValidUntil)) {
+      return false;
+    }
+
+    final expectedSig = parts[3];
+    if (expectedSig.length != 8) return false;
+
     final cleanDev = deviceId.replaceAll('-', '').toUpperCase();
     final devicePayload = '$cleanDev|$planCode|$dateStr';
     final hmac = Hmac(sha256, utf8.encode(kMasterSecret));
     final deviceDigest = hmac.convert(utf8.encode(devicePayload));
     final deviceSig8 = deviceDigest.toString().toUpperCase().substring(0, 8);
 
-    if (deviceSig8 == expectedSig) return true;
+    if (_constantTimeEquals(deviceSig8, expectedSig)) return true;
 
-    // Check master key payload: MASTER|planCode|yyyymmdd
     final masterPayload = 'MASTER|$planCode|$dateStr';
     final masterDigest = hmac.convert(utf8.encode(masterPayload));
     final masterSig8 = masterDigest.toString().toUpperCase().substring(0, 8);
 
-    return masterSig8 == expectedSig;
+    return _constantTimeEquals(masterSig8, expectedSig);
   }
 
   /// Sends fire-and-forget playback telemetry to Supabase so Admin app radar sees real-time listening
@@ -847,7 +1023,9 @@ class SubscriptionService {
   }) async {
     try {
       final devId = await getDeviceId();
-      final url = Uri.parse('$kSupabaseUrl/rest/v1/subscribers?device_id=eq.$devId');
+      final url = Uri.parse(
+        '$kSupabaseUrl/rest/v1/subscribers?device_id=eq.${Uri.encodeQueryComponent(devId)}',
+      );
       final payload = {
         'last_played_track': trackTitle,
         'last_played_artist': artist,
@@ -867,55 +1045,62 @@ class SubscriptionService {
     required String name,
     required String phone,
   }) async {
-    final cleanName = name.replaceAll(RegExp(r'Spotify', caseSensitive: false), 'Kairo').trim();
-    final cleanPhone = phone.trim();
-    if (cleanName.isEmpty && cleanPhone.isEmpty) return;
-
-    final devId = await getDeviceId();
-    final prefs = await SharedPreferences.getInstance();
-
-    if (cleanName.isNotEmpty) {
-      await prefs.setString('kairo_user_name', cleanName);
-      await prefs.setString('spotify_user_name', cleanName);
-    }
-    if (cleanPhone.isNotEmpty) {
-      await prefs.setString('kairo_user_phone', cleanPhone);
-      await prefs.setString('spotify_user_phone', cleanPhone);
-    }
-
-    if (_cachedSubscription != null) {
-      _cachedSubscription = _cachedSubscription!.copyWith(
-        userName: cleanName.isNotEmpty ? cleanName : _cachedSubscription!.userName,
-        userPhone: cleanPhone.isNotEmpty ? cleanPhone : _cachedSubscription!.userPhone,
-      );
-      _subscriptionController.add(_cachedSubscription!);
-    }
-
+    if (_isSyncingProfile) return;
+    _isSyncingProfile = true;
     try {
-      final url = Uri.parse('$kSupabaseUrl/rest/v1/subscribers?device_id=eq.$devId');
-      final payload = <String, dynamic>{
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
-        'last_seen_at': DateTime.now().toUtc().toIso8601String(),
-      };
-      if (cleanName.isNotEmpty &&
-          cleanName.toLowerCase() != 'kairo member' &&
-          cleanName.toLowerCase() != 'kairo user') {
-        payload['user_name'] = cleanName;
+      final cleanName = name.replaceAll(RegExp(r'Spotify', caseSensitive: false), 'Kairo').trim();
+      final cleanPhone = phone.trim();
+      if (cleanName.isEmpty && cleanPhone.isEmpty) return;
+
+      final devId = await getDeviceId();
+      final prefs = await SharedPreferences.getInstance();
+
+      if (cleanName.isNotEmpty) {
+        await prefs.setString('kairo_user_name', cleanName);
+        await prefs.setString('spotify_user_name', cleanName);
       }
       if (cleanPhone.isNotEmpty) {
-        payload['user_phone'] = cleanPhone;
+        await prefs.setString('kairo_user_phone', cleanPhone);
+        await prefs.setString('spotify_user_phone', cleanPhone);
       }
 
-      await _client
-          .patch(url, headers: _headers, body: jsonEncode(payload))
-          .timeout(const Duration(seconds: 5));
-      debugPrint('SubscriptionService: Synced registered profile ($cleanName, $cleanPhone) to Supabase subscribers');
-    } catch (e) {
-      debugPrint('SubscriptionService: Profile sync error: $e');
+      if (_cachedSubscription != null) {
+        _cachedSubscription = _cachedSubscription!.copyWith(
+          userName: cleanName.isNotEmpty ? cleanName : _cachedSubscription!.userName,
+          userPhone: cleanPhone.isNotEmpty ? cleanPhone : _cachedSubscription!.userPhone,
+        );
+        _subscriptionController.add(_cachedSubscription!);
+      }
+
+      try {
+        final url = Uri.parse(
+          '$kSupabaseUrl/rest/v1/subscribers?device_id=eq.${Uri.encodeQueryComponent(devId)}',
+        );
+        final payload = <String, dynamic>{
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+          'last_seen_at': DateTime.now().toUtc().toIso8601String(),
+        };
+        if (cleanName.isNotEmpty &&
+            cleanName.toLowerCase() != 'kairo member' &&
+            cleanName.toLowerCase() != 'kairo user') {
+          payload['user_name'] = cleanName;
+        }
+        if (cleanPhone.isNotEmpty) {
+          payload['user_phone'] = cleanPhone;
+        }
+
+        await _client
+            .patch(url, headers: _headers, body: jsonEncode(payload))
+            .timeout(const Duration(seconds: 5));
+      } catch (e) {
+        debugPrint('SubscriptionService: Profile sync error: $e');
+      }
+    } finally {
+      _isSyncingProfile = false;
     }
   }
 
-  /// Persists subscription state with tamper-evident HMAC seal and monotonic epoch floor
+  /// Persists subscription state with tamper-evident HMAC seal, UTC timestamps & immutable seal epoch
   Future<void> _persistSubscription(UserSubscription sub) async {
     final prefs = await SharedPreferences.getInstance();
     final statusStr = sub.state == SubscriptionState.active
@@ -923,16 +1108,17 @@ class SubscriptionService {
         : sub.state == SubscriptionState.revoked
             ? 'REVOKED'
             : 'EXPIRED';
-    final expiryIso = sub.expiryDate?.toIso8601String() ?? '';
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final expiryIso = sub.expiryDate?.toUtc().toIso8601String() ?? '';
+    final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
     _lastKnownEpoch = max(_lastKnownEpoch, nowMs);
+    final sealEpoch = _lastKnownEpoch;
 
     final seal = _computeStateSeal(
       deviceId: sub.deviceId,
       status: statusStr,
       expiryIso: expiryIso,
       planCode: sub.planCode,
-      epochFloor: _lastKnownEpoch,
+      epochFloor: sealEpoch,
     );
 
     await prefs.setString('kairo_sub_status', statusStr);
@@ -944,6 +1130,14 @@ class SubscriptionService {
     await prefs.setString('kairo_sub_plan', sub.planCode);
     await prefs.setString('kairo_sub_key', sub.licenseKey);
     await prefs.setInt('kairo_last_known_epoch', _lastKnownEpoch);
+    await prefs.setInt('kairo_sub_seal_epoch', sealEpoch);
     await prefs.setString('kairo_sub_seal', seal);
+
+    // Clear stale legacy keys so XML tampering of old keys cannot shadow kairo_*
+    await prefs.remove('spotify_sub_status');
+    await prefs.remove('spotify_sub_expiry');
+    await prefs.remove('spotify_sub_plan');
+    await prefs.remove('spotify_sub_key');
+    await prefs.remove('spotify_sub_seal');
   }
 }

@@ -141,7 +141,7 @@ def deploy_release(version, release_notes=None):
         upload_file("download.html", "download.html")
 
     # 4. Update app_config table in Supabase via secure RPC
-    notes = release_notes or f"v{version}: Authentic Spotify Playlist Control Modal with Add Songs, Offline Download, Share, Queue, Rename, and Collaboration."
+    notes = release_notes or f"v{version}: Fixed offline membership check, full security & QA bug fixes, bundled Montserrat UI Kit polish, smoother animations & haptics, and reliable offline playback."
     rpc_url = f"{SUPABASE_URL}/rest/v1/rpc/admin_update_app_config"
     rpc_payload = {
         "p_admin_pin": "8149",
@@ -174,5 +174,5 @@ def deploy_release(version, release_notes=None):
     return True
 
 if __name__ == "__main__":
-    version = sys.argv[1] if len(sys.argv) > 1 else "1.1.13"
+    version = sys.argv[1] if len(sys.argv) > 1 else "1.1.19"
     deploy_release(version)

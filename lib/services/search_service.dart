@@ -93,12 +93,14 @@ class SearchResults {
   final List<SearchArtist> artists;
   final List<SearchAlbum> albums;
   final SearchTrack? topResult;
+  final bool hadNetworkError;
 
   const SearchResults({
     this.tracks = const [],
     this.artists = const [],
     this.albums = const [],
     this.topResult,
+    this.hadNetworkError = false,
   });
 
   bool get isEmpty => tracks.isEmpty && artists.isEmpty && albums.isEmpty;
@@ -234,6 +236,8 @@ class SearchEngineService {
     final List<Map<String, dynamic>> rawTrackCandidates = [];
     final List<SearchArtist> artists = [];
     final List<SearchAlbum> albums = [];
+    int networkSuccessCount = 0;
+    int networkFailureCount = 0;
 
     // Concurrently execute Global iTunes + Regional JioSaavn searches
     final futures = <Future<void>>[];
@@ -246,6 +250,7 @@ class SearchEngineService {
         );
         final resp = await _client.get(itunesUrl).timeout(const Duration(seconds: 4));
         if (resp.statusCode == 200) {
+          networkSuccessCount++;
           final data = jsonDecode(resp.body);
           final items = data['results'] as List? ?? [];
           for (final item in items) {
@@ -277,6 +282,7 @@ class SearchEngineService {
           }
         }
       } catch (e) {
+        networkFailureCount++;
         debugPrint("Spotube Engine: iTunes Global Search error: $e");
       }
     }());
@@ -316,6 +322,7 @@ class SearchEngineService {
         );
         final resp = await _client.get(saavnTrackUrl).timeout(const Duration(seconds: 4));
         if (resp.statusCode == 200) {
+          networkSuccessCount++;
           final data = jsonDecode(resp.body);
           final items = data['results'] as List? ?? [];
           for (final item in items) {
@@ -372,6 +379,7 @@ class SearchEngineService {
           }
         }
       } catch (e) {
+        networkFailureCount++;
         debugPrint("Spotube Engine: JioSaavn Track Search error: $e");
       }
     }());
@@ -405,8 +413,11 @@ class SearchEngineService {
     // Await primary concurrent services
     await Future.wait(futures);
 
-    // 5. Universal Fallback: If results are empty or scarce, query NewPipe / YouTubeExplode
-    if (rawTrackCandidates.isEmpty || rawTrackCandidates.length < 3) {
+    // Fast-fail if all primary lookups failed due to offline/network loss
+    final bool skipOnlineFallback = (networkSuccessCount == 0 && networkFailureCount >= 2);
+
+    // 5. Universal Fallback: If results are empty or scarce and online, query NewPipe / YouTubeExplode
+    if (!skipOnlineFallback && (rawTrackCandidates.isEmpty || rawTrackCandidates.length < 3)) {
       try {
         debugPrint("Spotube Engine: Few/zero commercial tracks found for '$trimmed'. Querying YouTube/NewPipe global stream...");
         bool newPipeSucceeded = false;
@@ -574,6 +585,7 @@ class SearchEngineService {
       artists: artists,
       albums: albums,
       topResult: top,
+      hadNetworkError: finalTracks.isEmpty && networkSuccessCount == 0 && networkFailureCount > 0,
     );
   }
 
@@ -583,9 +595,12 @@ class SearchEngineService {
 
     if (albumId != null && albumId.isNotEmpty) {
       try {
-        final albumUrl = Uri.parse(
-          'https://www.jiosaavn.com/api.php?__call=content.getAlbumDetails&_format=json&cc=in&albumid=$albumId',
-        );
+        final albumUrl = Uri.https('www.jiosaavn.com', '/api.php', {
+          '__call': 'content.getAlbumDetails',
+          '_format': 'json',
+          'cc': 'in',
+          'albumid': albumId,
+        });
         final resp = await _client.get(albumUrl).timeout(const Duration(seconds: 4));
         if (resp.statusCode == 200) {
           final data = jsonDecode(resp.body);
@@ -655,9 +670,12 @@ class SearchEngineService {
     // 2. Fetch artist page details and extract official top songs
     if (resolvedArtistId != null && resolvedArtistId.isNotEmpty) {
       try {
-        final artistUrl = Uri.parse(
-          'https://www.jiosaavn.com/api.php?__call=artist.getArtistPageDetails&_format=json&cc=in&artistId=$resolvedArtistId',
-        );
+        final artistUrl = Uri.https('www.jiosaavn.com', '/api.php', {
+          '__call': 'artist.getArtistPageDetails',
+          '_format': 'json',
+          'cc': 'in',
+          'artistId': resolvedArtistId,
+        });
         final resp = await _client.get(artistUrl).timeout(const Duration(seconds: 5));
         if (resp.statusCode == 200) {
           final data = jsonDecode(resp.body);

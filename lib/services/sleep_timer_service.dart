@@ -20,6 +20,8 @@ class SleepTimerService {
   Duration? _remaining;
   SleepTimerOption? _activeOption;
   bool _isEndOfTrack = false;
+  bool _isTriggering = false;
+  int _sleepToken = 0;
   StreamSubscription? _playerCompleteSub;
 
   final StreamController<Duration?> _remainingController = StreamController<Duration?>.broadcast();
@@ -27,13 +29,22 @@ class SleepTimerService {
 
   SleepTimerOption? get activeOption => _activeOption;
   bool get isActive => _timer != null || _isEndOfTrack;
+  bool get isEndOfTrack => _isEndOfTrack;
   Duration? get remaining => _remaining;
 
   SleepTimerService._internal();
 
+  /// Called by PlaybackQueueNotifier when end-of-track is armed
+  void consumeEndOfTrackPause() {
+    if (_isEndOfTrack && !_isTriggering) {
+      _triggerSleep();
+    }
+  }
+
   /// Start a sleep timer with the specified option
   void startTimer(SleepTimerOption option) {
     cancelTimer();
+    _sleepToken++;
     _activeOption = option;
 
     if (option == SleepTimerOption.endOfTrack) {
@@ -41,9 +52,8 @@ class SleepTimerService {
       _remainingController.add(null);
       debugPrint("[SleepTimer] Sleep timer armed for End of Track");
 
-      // Listen for track completion
       _playerCompleteSub = AudioPlayerService().player.playerStateStream.listen((state) {
-        if (state.processingState.name == 'completed') {
+        if (state.processingState.name == 'completed' && _isEndOfTrack && !_isTriggering) {
           _triggerSleep();
         }
       });
@@ -56,7 +66,9 @@ class SleepTimerService {
     debugPrint("[SleepTimer] Started timer for ${duration.inMinutes} minutes");
 
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_isTriggering) return;
       if (_remaining == null || _remaining! <= Duration.zero) {
+        timer.cancel();
         _triggerSleep();
       } else {
         _remaining = _remaining! - const Duration(seconds: 1);
@@ -66,6 +78,8 @@ class SleepTimerService {
   }
 
   void cancelTimer() {
+    _sleepToken++;
+    _isTriggering = false;
     _timer?.cancel();
     _timer = null;
     _remaining = null;
@@ -73,26 +87,49 @@ class SleepTimerService {
     _isEndOfTrack = false;
     _playerCompleteSub?.cancel();
     _playerCompleteSub = null;
-    _remainingController.add(null);
+    if (!_remainingController.isClosed) {
+      _remainingController.add(null);
+    }
     debugPrint("[SleepTimer] Timer cancelled");
   }
 
   Future<void> _triggerSleep() async {
-    debugPrint("[SleepTimer] Sleep timer expired! Fading out audio...");
+    if (_isTriggering) return;
+    _isTriggering = true;
+    final token = _sleepToken;
+    _timer?.cancel();
+    _timer = null;
+    _playerCompleteSub?.cancel();
+    _playerCompleteSub = null;
+
     final player = AudioPlayerService().player;
+    final initialVol = player.volume;
     try {
-      // Gentle 3-step volume fade
-      final initialVol = player.volume;
       await player.setVolume(initialVol * 0.6);
-      await Future.delayed(const Duration(milliseconds: 400));
+      await Future.delayed(const Duration(milliseconds: 350));
+      if (token != _sleepToken) {
+        await player.setVolume(initialVol);
+        return;
+      }
       await player.setVolume(initialVol * 0.2);
-      await Future.delayed(const Duration(milliseconds: 400));
+      await Future.delayed(const Duration(milliseconds: 350));
+      if (token != _sleepToken) {
+        await player.setVolume(initialVol);
+        return;
+      }
       await player.pause();
-      await player.setVolume(initialVol); // Restore volume for next session
     } catch (_) {
-      player.pause();
+      try {
+        await player.pause();
+      } catch (_) {}
+    } finally {
+      try {
+        await player.setVolume(initialVol);
+      } catch (_) {}
     }
-    cancelTimer();
+    if (token == _sleepToken) {
+      cancelTimer();
+    }
   }
 
   Duration _getDurationForOption(SleepTimerOption option) {

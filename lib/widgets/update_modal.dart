@@ -269,7 +269,12 @@ class _UpdateModalState extends State<UpdateModal> {
                       ),
                       Text(
                         _downloadStatus,
-                        style: const TextStyle(color: Color(0xFF1ED760), fontSize: 12, fontWeight: FontWeight.bold),
+                        style: const TextStyle(
+                          color: Color(0xFF1ED760),
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ],
                   ),

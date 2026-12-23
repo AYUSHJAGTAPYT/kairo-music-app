@@ -29,7 +29,6 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final service = SubscriptionService.instance;
       await service.init();
-      final devId = await service.getDeviceId();
 
       // Legitimately redeem a 1M voucher
       const secret = SubscriptionService.kMasterSecret;
@@ -44,7 +43,7 @@ void main() {
 
       // Attacker tries to alter plan code in local storage from 1M to 1Y
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('spotify_sub_plan', '1Y');
+      await prefs.setString('kairo_sub_plan', '1Y');
 
       // Next app boot
       final reloadedSub = await service.init();
@@ -56,10 +55,10 @@ void main() {
       final futureEpoch = DateTime.now().add(const Duration(days: 30)).millisecondsSinceEpoch;
       // Pretend last known epoch was in the future, then user rolled system clock back
       SharedPreferences.setMockInitialValues({
-        'spotify_last_known_epoch': futureEpoch,
-        'spotify_sub_status': 'ACTIVE',
-        'spotify_sub_expiry': DateTime.now().add(const Duration(days: 10)).toIso8601String(),
-        'spotify_sub_plan': '1M',
+        'kairo_last_known_epoch': futureEpoch,
+        'kairo_sub_status': 'ACTIVE',
+        'kairo_sub_expiry': DateTime.now().toUtc().add(const Duration(days: 10)).toIso8601String(),
+        'kairo_sub_plan': '1M',
       });
 
       final service = SubscriptionService.instance;
@@ -84,6 +83,35 @@ void main() {
       final lockedRes = await service.redeemVoucherCode('SP-ANOTHER-TRY');
       expect(lockedRes.success, isFalse);
       expect(lockedRes.message, contains('Security lockout'));
+    });
+
+    test('5. Offline restart keeps active sealed membership active when monotonic clock advances', () async {
+      SharedPreferences.setMockInitialValues({});
+      final service = SubscriptionService.instance;
+      await service.init();
+
+      // Activate valid 3M key locally
+      const secret = SubscriptionService.kMasterSecret;
+      final hmac = Hmac(sha256, utf8.encode(secret));
+      final payload = 'MASTER|3M|20271231';
+      final sig = hmac.convert(utf8.encode(payload)).toString().toUpperCase().substring(0, 8);
+      final key = 'SP-3M-20271231-$sig';
+
+      final redeemed = await service.redeemVoucherCode(key);
+      expect(redeemed.success, isTrue);
+      expect(service.currentSubscription?.isActive, isTrue);
+
+      // Simulate later cold restart offline where monotonic lastKnownEpoch advances cleanly
+      final prefs = await SharedPreferences.getInstance();
+      final originalSealEpoch = prefs.getInt('kairo_sub_seal_epoch');
+      expect(originalSealEpoch, isNotNull);
+      await prefs.setInt('kairo_last_known_epoch', DateTime.now().millisecondsSinceEpoch - 5000);
+
+      final reloadedSub = await service.init();
+      expect(reloadedSub.isClockTampered, isFalse);
+      expect(reloadedSub.state, equals(SubscriptionState.active),
+          reason: 'Offline cold start must preserve active sealed membership despite clock progress');
+      expect(reloadedSub.isActive, isTrue);
     });
   });
 }

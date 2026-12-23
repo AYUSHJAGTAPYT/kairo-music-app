@@ -70,12 +70,15 @@ class RecentSearchService {
   static final RecentSearchService instance = RecentSearchService._();
 
   static const String _storageKey = 'kairo_recents_items_v2';
+  Future<void>? _initFuture;
   final ValueNotifier<List<RecentSearchItem>> recentsNotifier = ValueNotifier<List<RecentSearchItem>>([]);
-  bool _initialized = false;
 
-  Future<void> init() async {
-    if (_initialized) return;
-    _initialized = true;
+  Future<void> init() {
+    _initFuture ??= _loadFromDisk();
+    return _initFuture!;
+  }
+
+  Future<void> _loadFromDisk() async {
     final prefs = await SharedPreferences.getInstance();
     final jsonStr = prefs.getString(_storageKey);
     if (jsonStr != null && jsonStr.isNotEmpty) {
@@ -146,7 +149,12 @@ class RecentSearchService {
     );
 
     final current = List<RecentSearchItem>.from(recentsNotifier.value);
-    current.removeWhere((e) => e.id == id || (e.title.toLowerCase() == cleanTitle.toLowerCase() && e.type == 'song'));
+    final cleanArtist = artist.trim().toLowerCase();
+    current.removeWhere((e) =>
+        e.id == id ||
+        (e.type == 'song' &&
+            e.title.toLowerCase() == cleanTitle.toLowerCase() &&
+            (e.artist ?? '').trim().toLowerCase() == cleanArtist));
     current.insert(0, item);
     if (current.length > 30) current.removeLast();
     recentsNotifier.value = current;

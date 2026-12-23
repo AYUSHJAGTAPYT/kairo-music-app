@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -11,10 +12,10 @@ import '../models/user_account.dart';
 import '../services/subscription_service.dart';
 import '../widgets/subscription_paywall_modal.dart';
 import '../widgets/mini_player.dart';
+import '../widgets/kairo_ui.dart';
 import 'playlist_screen.dart';
 import 'settings_screen.dart';
 import 'create_screen.dart';
-import 'library_screen.dart';
 import 'onboarding/signup_flow_screens.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
@@ -25,8 +26,9 @@ class ProfileScreen extends ConsumerStatefulWidget {
 }
 
 class _ProfileScreenState extends ConsumerState<ProfileScreen> {
+  StreamSubscription<UserSubscription>? _subSubscription;
   UserSubscription? _subscription;
-  double _cacheSizeMB = 142.4;
+  double _cacheSizeMB = 0.0;
   String _audioQuality = "Very High (320kbps Lossless)";
   String _deviceId = "Loading...";
 
@@ -34,6 +36,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   void initState() {
     super.initState();
     _loadInitialData();
+  }
+
+  @override
+  void dispose() {
+    _subSubscription?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadInitialData() async {
@@ -46,8 +54,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     final prefs = await SharedPreferences.getInstance();
     final savedQuality = prefs.getString('kairo_audio_quality') ?? prefs.getString('spotify_audio_quality') ?? "Very High (320kbps Lossless)";
 
-    // 3. Compute real cache size
-    double computedMb = 142.4;
+    // 3. Compute real cache size (skipping in-flight APK download)
+    double computedMb = 0.0;
     try {
       final tempDir = await getTemporaryDirectory();
       if (tempDir.existsSync()) {
@@ -55,13 +63,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         final list = tempDir.listSync(recursive: true, followLinks: false);
         for (final item in list) {
           if (item is File) {
+            final base = item.uri.pathSegments.isNotEmpty ? item.uri.pathSegments.last : '';
+            if (base.startsWith('kairo_update')) continue;
             totalBytes += item.lengthSync();
           }
         }
-        final mb = totalBytes / (1024 * 1024);
-        if (mb > 0.5) {
-          computedMb = mb;
-        }
+        computedMb = totalBytes / (1024 * 1024);
       }
     } catch (_) {}
 
@@ -75,7 +82,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     }
 
     // Subscribe to live subscription updates
-    subService.subscriptionStream.listen((updated) {
+    _subSubscription?.cancel();
+    _subSubscription = subService.subscriptionStream.listen((updated) {
       if (mounted) {
         setState(() {
           _subscription = updated;
@@ -91,6 +99,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       if (tempDir.existsSync()) {
         final list = tempDir.listSync(recursive: false);
         for (final item in list) {
+          final base = item.uri.pathSegments.isNotEmpty ? item.uri.pathSegments.last : '';
+          if (base.startsWith('kairo_update')) continue;
           try {
             item.deleteSync(recursive: true);
           } catch (_) {}
@@ -128,50 +138,27 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     final userAsync = ref.watch(currentUserProvider);
     final user = userAsync.value;
 
-    final name = user?.name ?? "Kairo User";
-    final initial = user?.avatarInitial ?? (name.isNotEmpty ? name[0].toUpperCase() : "K");
+    final name = AppTheme.sanitizeDisplayName(user?.name, fallback: "Kairo User");
+    final initial = AppTheme.safeInitial(name, existingInitial: user?.avatarInitial);
     final avatarColor = Color(user?.avatarColorValue ?? 0xFF1ED760);
-    
+
     // Dynamic playlists from user library
     final allLibraryItems = ref.watch(userPlaylistsProvider);
     final userPlaylists = allLibraryItems.where((item) => item["type"] != "artist").toList();
     final followers = user?.followersCount ?? 0;
     final following = user?.followingCount ?? (user?.favoriteArtists.length ?? 0);
 
-    final memberId = user?.displayMemberId ?? "MID-${user?.id.substring(0, 6).toUpperCase() ?? '782910'}";
-    final phone = user?.displayPhoneNumber ?? "+91 81491 43378";
-    final email = user?.email ?? "maya@kairo.app";
+    final memberId = user?.displayMemberId ??
+        (user != null && user.id.length >= 6 ? "MID-${user.id.substring(0, 6).toUpperCase()}" : "MID-KAIRO");
+    final phone = (user != null && user.displayPhoneNumber.isNotEmpty) ? user.displayPhoneNumber : "Phone not linked";
+    final email = (user != null && user.email.trim().isNotEmpty) ? user.email.trim() : "Not set";
 
     final isRevoked = _subscription?.state == SubscriptionState.revoked;
     final isSubActive = _subscription?.isActive ?? false;
     final daysRemaining = _subscription?.daysRemaining ?? 0;
 
-    // Spotify playlists matching User Library.png
-    final displayPlaylists = userPlaylists.isNotEmpty
-        ? userPlaylists
-        : const [
-            {
-              "title": "Shazam",
-              "likes": 7,
-              "image": "assets/covers/illuminati.jpg",
-            },
-            {
-              "title": "Roadtrip",
-              "likes": 4,
-              "image": "assets/covers/taambdi_chaamdi.jpg",
-            },
-            {
-              "title": "Study",
-              "likes": 5,
-              "image": "assets/covers/kalyani.jpg",
-            },
-            {
-              "title": "Liked Songs",
-              "likes": 3,
-              "image": "assets/liked-tracks.jpg",
-            },
-          ];
-    final playlistCount = userPlaylists.isNotEmpty ? userPlaylists.length : displayPlaylists.length;
+    final displayPlaylists = userPlaylists;
+    final playlistCount = displayPlaylists.length;
 
     return Scaffold(
       backgroundColor: AppTheme.background,
@@ -548,58 +535,65 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               ),
 
               // Playlists List matching User Library.png
-              SliverList(
-                delegate: SliverChildBuilderDelegate(
-                  (context, index) {
-                    final pl = displayPlaylists[index];
-                    final title = pl["title"] as String? ?? "Playlist";
-                    final likes = pl["likes"] ?? (index * 3 + 4);
-                    final subtitle = "$likes likes";
-                    final image = pl["image"] as String? ?? "assets/covers/illuminati.jpg";
+              if (displayPlaylists.isEmpty)
+                const SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                    child: Text(
+                      "No playlists in your library yet. Tap + above to create one.",
+                      style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
+                    ),
+                  ),
+                )
+              else
+                SliverList(
+                  delegate: SliverChildBuilderDelegate(
+                    (context, index) {
+                      final pl = displayPlaylists[index];
+                      final title = pl["title"] as String? ?? "Playlist";
+                      final isLikedPl = pl["isLiked"] == true || title.toLowerCase() == "liked songs";
+                      final count = isLikedPl
+                          ? (user?.likedTracks.length ?? 0)
+                          : ((pl["tracks"] as List?)?.length ?? 0);
+                      final subtitle = "$count ${count == 1 ? 'song' : 'songs'}";
+                      final image = pl["image"] as String? ?? "assets/liked-tracks.jpg";
 
-                    return ListTile(
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                      leading: ClipRRect(
-                        borderRadius: BorderRadius.circular(4),
-                        child: Image.asset(
-                          image,
+                      return ListTile(
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                        leading: KairoArtworkImage(
+                          networkUrl: image.startsWith('http') ? image : null,
+                          assetPath: image.startsWith('http') ? null : image,
                           width: 52,
                           height: 52,
-                          fit: BoxFit.cover,
-                          errorBuilder: (ctx, err, st) => Container(
-                            width: 52,
-                            height: 52,
-                            color: const Color(0xFF282828),
-                            child: const Icon(Icons.music_note, color: Colors.white70),
-                          ),
+                          borderRadius: BorderRadius.circular(4),
                         ),
-                      ),
-                      title: Text(
-                        title,
-                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
-                      ),
-                      subtitle: Text(
-                        subtitle,
-                        style: const TextStyle(color: AppTheme.textSecondary, fontSize: 13),
-                      ),
-                      trailing: const Icon(Icons.chevron_right, color: Colors.white38, size: 22),
-                      onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => PlaylistScreen(
-                              title: title,
-                              subtitle: "Playlist • $name",
-                              coverImage: image,
+                        title: Text(
+                          title,
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
+                        ),
+                        subtitle: Text(
+                          subtitle,
+                          style: const TextStyle(color: AppTheme.textSecondary, fontSize: 13),
+                        ),
+                        trailing: const Icon(Icons.chevron_right, color: Colors.white38, size: 22),
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) => PlaylistScreen(
+                                title: title,
+                                subtitle: "Playlist • $name",
+                                coverImage: image.startsWith('http') ? "assets/liked-tracks.jpg" : image,
+                                coverUrl: image.startsWith('http') ? image : null,
+                              ),
                             ),
-                          ),
-                        );
-                      },
-                    );
-                  },
-                  childCount: displayPlaylists.length > 4 ? 4 : displayPlaylists.length,
+                          );
+                        },
+                      );
+                    },
+                    childCount: displayPlaylists.length > 4 ? 4 : displayPlaylists.length,
+                  ),
                 ),
-              ),
 
               // "See all playlists" Row matching User Library.png
               SliverToBoxAdapter(
@@ -615,10 +609,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   ),
                   trailing: const Icon(Icons.chevron_right, color: Colors.white38, size: 22),
                   onTap: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (context) => const LibraryScreen()),
-                    );
+                    Navigator.of(context).popUntil((r) => r.isFirst);
+                    KairoNavActions.switchTab?.call(2);
                   },
                 ),
               ),
@@ -633,8 +625,11 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           const Positioned(
             left: 8,
             right: 8,
-            bottom: 12,
-            child: MiniPlayer(),
+            bottom: 8,
+            child: SafeArea(
+              top: false,
+              child: MiniPlayer(),
+            ),
           ),
         ],
       ),
@@ -709,14 +704,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   // OFFLINE RENEWAL BOTTOM SHEET
   // ==========================================
   void _showOfflineRenewalSheet(BuildContext context, UserAccount? user, UserSubscription? sub) {
-    final memberId = user?.displayMemberId ?? "MID-782910";
-    final phone = user?.displayPhoneNumber ?? "+91 81491 43378";
+    final memberId = user?.displayMemberId ?? "MID-KAIRO";
+    final phone = (user != null && user.displayPhoneNumber.isNotEmpty) ? user.displayPhoneNumber : "Not linked";
     final isRevoked = sub?.state == SubscriptionState.revoked;
     final isSubActive = sub?.isActive ?? false;
     final daysRemaining = sub?.daysRemaining ?? 0;
     final pricing = SubscriptionService.instance.pricing;
+    final redeemController = TextEditingController();
 
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: const Color(0xFF1E1E1E),
@@ -724,7 +720,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
-        final redeemController = TextEditingController();
         bool isRedeeming = false;
         String? redeemError;
 
@@ -987,14 +982,16 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       ),
                       onPressed: () async {
                         final refreshed = await SubscriptionService.instance.refreshSubscriptionState();
+                        if (ctx.mounted) Navigator.pop(ctx);
                         if (context.mounted) {
-                          Navigator.pop(ctx);
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
                                 refreshed.isActive
                                     ? "Premium Active! (${refreshed.daysRemaining} days remaining)"
-                                    : "Renewal still pending on admin records.",
+                                    : (SubscriptionService.instance.isOffline
+                                        ? "You're offline. Reconnect or redeem an activation key."
+                                        : "Renewal still pending on admin records."),
                               ),
                               backgroundColor: refreshed.isActive ? const Color(0xFF1ED760) : Colors.orangeAccent,
                             ),
@@ -1010,7 +1007,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         },
       );
     },
-  );
+  ).whenComplete(redeemController.dispose);
   }
 
   Widget _buildCredentialRow({

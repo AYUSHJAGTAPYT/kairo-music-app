@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart' show ScaffoldMessenger, SnackBar, Text;
 import 'package:just_audio/just_audio.dart';
 import 'package:audio_service/audio_service.dart';
 import 'spotify_audio_handler.dart';
@@ -36,35 +37,62 @@ class TrackMetadata {
     this.directStreamUrl,
     this.duration,
   });
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TrackMetadata &&
+          runtimeType == other.runtimeType &&
+          title == other.title &&
+          artist == other.artist &&
+          album == other.album &&
+          artworkUrl == other.artworkUrl &&
+          assetArtwork == other.assetArtwork &&
+          directStreamUrl == other.directStreamUrl;
+
+  @override
+  int get hashCode => Object.hash(title, artist, album, artworkUrl, assetArtwork, directStreamUrl);
 }
 
 class AudioPlayerService {
   static final AudioPlayerService _instance = AudioPlayerService._internal();
   factory AudioPlayerService() => _instance;
 
-  final AudioPlayer _player = AudioPlayer();
+  final AndroidEqualizer? _androidEqualizer;
+  late final AudioPlayer _player;
   final PlaybackProxyServer _proxyServer = PlaybackProxyServer();
   yt_exp.YoutubeExplode? _yt;
 
   TrackMetadata? _currentTrack;
   bool _isLoading = false;
   bool _newPipeInitialized = false;
+  int _playRequestId = 0;
+  StreamSubscription<PlayerState>? _stateSyncSub;
+  StreamSubscription<Duration>? _posSyncSub;
+  StreamSubscription<Duration>? _bufSyncSub;
   final StreamController<TrackMetadata> _trackUpdateController = StreamController<TrackMetadata>.broadcast();
+  final StreamController<String> _playbackNoticeController = StreamController<String>.broadcast();
 
   static final RegExp _officialMusicRegex = RegExp(
     r"official\s(video|audio|music\svideo|lyric\svideo|visualizer)",
     caseSensitive: false,
   );
 
-  AudioPlayerService._internal() {
+  AudioPlayerService._internal()
+      : _androidEqualizer = Platform.isAndroid ? AndroidEqualizer() : null {
+    _player = _androidEqualizer != null
+        ? AudioPlayer(audioPipeline: AudioPipeline(androidAudioEffects: [_androidEqualizer]))
+        : AudioPlayer();
     _initBackend();
     _initAudioServiceSync();
   }
 
+  AndroidEqualizer? get androidEqualizer => _androidEqualizer;
+  Stream<String> get playbackNoticeStream => _playbackNoticeController.stream;
+
   void _initAudioServiceSync() {
-    _player.playerStateStream.listen((_) => _syncPlaybackStateToHandler());
-    _player.positionStream.listen((_) => _syncPlaybackStateToHandler());
-    _player.bufferedPositionStream.listen((_) => _syncPlaybackStateToHandler());
+    _stateSyncSub = _player.playerStateStream.listen((_) => _syncPlaybackStateToHandler());
+    _posSyncSub = _player.positionStream.listen((_) => _syncPlaybackStateToHandler());
+    _bufSyncSub = _player.bufferedPositionStream.listen((_) => _syncPlaybackStateToHandler());
   }
 
   void _syncPlaybackStateToHandler() {
@@ -86,10 +114,11 @@ class AudioPlayerService {
   }
 
   Future<void> _initBackend() async {
-    // 0. Initialize SponsorBlock & PlaybackEffects services
+    // 0. Initialize SponsorBlock, PlaybackEffects & saved EQ/speed
     try {
       await SponsorBlockService().init();
       await PlaybackEffectsService().init();
+      await PlaybackEffectsService().applySavedEffects(_player, _androidEqualizer);
     } catch (e) {
       debugPrint("Effects init error: $e");
     }
@@ -120,10 +149,10 @@ class AudioPlayerService {
     // 1. Try iTunes Music API (600x600 official label artwork)
     try {
       final itunesUrl = 'https://itunes.apple.com/search?media=music&limit=1&term=${Uri.encodeComponent("$title $artist")}';
-      final req = await _metaClient.getUrl(Uri.parse(itunesUrl));
+      final req = await _metaClient.getUrl(Uri.parse(itunesUrl)).timeout(const Duration(seconds: 2));
       final resp = await req.close().timeout(const Duration(seconds: 3));
       if (resp.statusCode == 200) {
-        final body = await resp.transform(utf8.decoder).join();
+        final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 3));
         final json = jsonDecode(body);
         final results = json['results'] as List<dynamic>?;
         if (results != null && results.isNotEmpty) {
@@ -140,10 +169,10 @@ class AudioPlayerService {
     try {
       final query = Uri.encodeComponent("$title $artist");
       final url = 'https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&cc=in&includeMetaTags=1&q=$query';
-      final req = await _metaClient.getUrl(Uri.parse(url));
+      final req = await _metaClient.getUrl(Uri.parse(url)).timeout(const Duration(seconds: 2));
       final resp = await req.close().timeout(const Duration(seconds: 3));
       if (resp.statusCode == 200) {
-        final body = await resp.transform(utf8.decoder).join();
+        final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 3));
         final json = jsonDecode(body);
         final results = json['results'] as List<dynamic>?;
         if (results != null && results.isNotEmpty) {
@@ -224,6 +253,15 @@ class AudioPlayerService {
   /// 3. Spotube SourcedTrack Candidate Matcher via NewPipe (scored against artist, title, duration)
   /// 4. YoutubeExplode proxied audio stream with Android mobile headers
   /// 5. NEVER cuts off at 30 seconds — 100% full duration guarantee
+  Future<bool> _hasInternetConnection() async {
+    try {
+      final result = await InternetAddress.lookup('dns.google').timeout(const Duration(milliseconds: 1200));
+      return result.isNotEmpty && result.first.rawAddress.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> playTrack({
     required String title,
     required String artist,
@@ -235,7 +273,7 @@ class AudioPlayerService {
     String? directStreamUrl,
     Duration? duration,
   }) async {
-    // Hard Engine Paywall Shield: Check active subscription before doing anything
+    // Hard Engine Paywall Shield: Downloaded & online tracks BOTH require an active membership
     final sub = SubscriptionService.instance.currentSubscription;
     if (sub == null || !sub.isActive) {
       debugPrint("ENGINE PAYWALL SHIELD: Playback blocked for '$title'. Subscription is not active.");
@@ -247,6 +285,8 @@ class AudioPlayerService {
       }
       return false;
     }
+
+    final requestId = ++_playRequestId;
 
     try {
       _isLoading = true;
@@ -260,51 +300,83 @@ class AudioPlayerService {
         directStreamUrl: directStreamUrl,
         duration: duration,
       );
-      _trackUpdateController.add(_currentTrack!);
-
-      // Resolve official 1:1 HD studio artwork asynchronously if missing
-      if (artworkUrl == null || artworkUrl.isEmpty) {
-        _resolveOfficialArtwork(title, artist).then((resolved) {
-          if (resolved != null && resolved.isNotEmpty && _currentTrack?.title == title) {
-            _currentTrack = TrackMetadata(
-              title: _currentTrack!.title,
-              artist: _currentTrack!.artist,
-              album: _currentTrack!.album,
-              artworkUrl: resolved,
-              assetArtwork: _currentTrack!.assetArtwork,
-              previewUrl: _currentTrack!.previewUrl,
-              directStreamUrl: _currentTrack!.directStreamUrl,
-              duration: _currentTrack!.duration,
-            );
-            _trackUpdateController.add(_currentTrack!);
-          }
-        });
+      if (!_trackUpdateController.isClosed) {
+        _trackUpdateController.add(_currentTrack!);
       }
-
-      // Ensure the proxy server is running
-      await _proxyServer.ensureStarted();
 
       String? chosenStreamUrl;
       String? resolvedVideoId = videoId;
 
-      // -1. Offline Cache Check: If downloaded locally on device, play instant offline 320kbps file
+      // -1. Offline Cache Check FIRST: If downloaded locally (valid > 1KB file), play immediately with zero network wait
       final offlineFile = DownloadManagerService.instance.getOfflineAudioFile(title, artist);
       if (offlineFile != null && offlineFile.existsSync()) {
         chosenStreamUrl = offlineFile.path;
         debugPrint("Spotube Engine: [OFFLINE HIT] Playing local audio file for '$title': $chosenStreamUrl");
       }
 
+      // If not cached offline, check fast connectivity before running 25s+ online extraction waterfall
+      if (chosenStreamUrl == null) {
+        final hasNet = await _hasInternetConnection();
+        if (requestId != _playRequestId) return false;
+
+        if (!hasNet) {
+          _isLoading = false;
+          if (!_playbackNoticeController.isClosed) {
+            _playbackNoticeController.add("You're offline. Only downloaded tracks can play without internet.");
+          }
+          try {
+            final ctx = MyApp.navigatorKey.currentContext;
+            if (ctx != null && ctx.mounted) {
+              ScaffoldMessenger.of(ctx)
+                ..hideCurrentSnackBar()
+                ..showSnackBar(
+                  const SnackBar(
+                    content: Text("You're offline — download songs first to listen without internet."),
+                    duration: Duration(seconds: 3),
+                  ),
+                );
+            }
+          } catch (_) {}
+          return false;
+        }
+
+        // Resolve official 1:1 HD studio artwork asynchronously only when online & missing
+        if (artworkUrl == null || artworkUrl.isEmpty) {
+          _resolveOfficialArtwork(title, artist).then((resolved) {
+            if (requestId != _playRequestId) return;
+            if (resolved != null && resolved.isNotEmpty && _currentTrack?.title == title) {
+              _currentTrack = TrackMetadata(
+                title: _currentTrack!.title,
+                artist: _currentTrack!.artist,
+                album: _currentTrack!.album,
+                artworkUrl: resolved,
+                assetArtwork: _currentTrack!.assetArtwork,
+                previewUrl: _currentTrack!.previewUrl,
+                directStreamUrl: _currentTrack!.directStreamUrl,
+                duration: _currentTrack!.duration,
+              );
+              if (!_trackUpdateController.isClosed) {
+                _trackUpdateController.add(_currentTrack!);
+              }
+            }
+          }).catchError((_) {});
+        }
+
+        // Ensure local proxy server is running for streamed tracks
+        await _proxyServer.ensureStarted();
+        if (requestId != _playRequestId) return false;
+      }
+
       // 0. Use Direct Spotube 320kbps Lossless Stream if provided
       if (chosenStreamUrl == null && directStreamUrl != null && directStreamUrl.isNotEmpty) {
         chosenStreamUrl = directStreamUrl;
-        debugPrint("Spotube Engine: Using direct 320kbps CD lossless stream: $chosenStreamUrl");
       }
 
       // 1. High-Fidelity Full-Length Stream via JioSaavn CDN
       if (chosenStreamUrl == null) {
         try {
-          debugPrint("Spotube Engine: Searching JioSaavn CDN for full-length '$title $artist'...");
           final saavnStream = await SaavnAudioService.findFullTrack(title, artist);
+          if (requestId != _playRequestId) return false;
           if (saavnStream != null) {
             chosenStreamUrl = saavnStream.streamUrl;
             final resolvedArtwork = (artworkUrl != null && artworkUrl.isNotEmpty) ? artworkUrl : saavnStream.artworkUrl;
@@ -315,10 +387,12 @@ class AudioPlayerService {
               artworkUrl: resolvedArtwork,
               assetArtwork: assetArtwork,
               previewUrl: previewUrl,
+              directStreamUrl: saavnStream.streamUrl,
               duration: saavnStream.duration,
             );
-            _trackUpdateController.add(_currentTrack!);
-            debugPrint("Spotube Engine: Resolved FULL LENGTH 320kbps stream (${saavnStream.duration.inSeconds}s): $chosenStreamUrl");
+            if (!_trackUpdateController.isClosed) {
+              _trackUpdateController.add(_currentTrack!);
+            }
           }
         } catch (e) {
           debugPrint("Spotube Engine: JioSaavn provider check error: $e");
@@ -330,6 +404,7 @@ class AudioPlayerService {
         try {
           if (!_newPipeInitialized) {
             await _initBackend();
+            if (requestId != _playRequestId) return false;
           }
 
           String? targetId = videoId;
@@ -341,6 +416,7 @@ class AudioPlayerService {
               query,
               contentFilters: [SearchContentFilters.videos],
             ).timeout(const Duration(seconds: 4));
+            if (requestId != _playRequestId) return false;
 
             final videoItems = searchResults.whereType<VideoSearchResultItem>().toList();
 
@@ -377,6 +453,7 @@ class AudioPlayerService {
             resolvedVideoId = targetId;
             debugPrint("Spotube Engine: Fetching high-bitrate stream for video ID $targetId");
             final videoInfo = await NewPipeExtractor.getVideoInfo(targetId).timeout(const Duration(seconds: 5));
+            if (requestId != _playRequestId) return false;
             if (videoInfo.audioStreams.isNotEmpty) {
               final audioStreams = List<AudioStream>.from(videoInfo.audioStreams);
               audioStreams.sort((a, b) => b.bitrate.compareTo(a.bitrate));
@@ -399,6 +476,7 @@ class AudioPlayerService {
             "$title $artist audio",
             filter: yt_exp.TypeFilters.video,
           ).timeout(const Duration(seconds: 4));
+          if (requestId != _playRequestId) return false;
 
           if (results.isNotEmpty) {
             // Rank YouTubeExplode results
@@ -422,6 +500,7 @@ class AudioPlayerService {
               bestVideo.id,
               ytClients: [yt_exp.YoutubeApiClient.android],
             ).timeout(const Duration(seconds: 4));
+            if (requestId != _playRequestId) return false;
 
             final audioInfo = manifest.audioOnly.withHighestBitrate();
             chosenStreamUrl = _proxyServer.getProxiedUrl(audioInfo.url.toString());
@@ -454,14 +533,18 @@ class AudioPlayerService {
         } catch (_) {}
       }
 
+      if (requestId != _playRequestId) return false;
+
       if (chosenStreamUrl == null) {
         debugPrint("Spotube Engine: No full-length stream found for '$title $artist'");
-        _isLoading = false;
+        if (requestId == _playRequestId) _isLoading = false;
         return false;
       }
 
-      // Apply ReplayGain Volume Normalization
+      // Apply ReplayGain Volume Normalization & cancel any stale fade
+      PlaybackEffectsService().cancelActiveFade();
       await PlaybackEffectsService().applyVolume(_player);
+      if (requestId != _playRequestId) return false;
 
       // Update System Notification, Lock Screen & Bluetooth Earbud metadata
       final current = _currentTrack;
@@ -493,11 +576,12 @@ class AudioPlayerService {
           AudioSource.file(chosenStreamUrl),
         );
       }
+      if (requestId != _playRequestId) return false;
 
       // Crossfade fade-in if enabled
       final crossfadeSec = PlaybackEffectsService().crossfadeSeconds;
       if (crossfadeSec > 0) {
-        PlaybackEffectsService().fadeIn(_player, Duration(seconds: crossfadeSec.clamp(1, 3)));
+        unawaited(PlaybackEffectsService().fadeIn(_player, Duration(seconds: crossfadeSec.clamp(1, 3))));
       }
 
       await _player.play();
@@ -543,8 +627,13 @@ class AudioPlayerService {
   }
 
   void dispose() {
+    _stateSyncSub?.cancel();
+    _posSyncSub?.cancel();
+    _bufSyncSub?.cancel();
     _player.dispose();
     _proxyServer.stop();
     _yt?.close();
+    _trackUpdateController.close();
+    _playbackNoticeController.close();
   }
 }

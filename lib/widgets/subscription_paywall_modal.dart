@@ -36,6 +36,7 @@ class _SubscriptionPaywallModalState extends State<SubscriptionPaywallModal> {
   bool _isLoading = false;
   bool _isCheckingStatus = false;
   bool _showKeyInput = false;
+  bool _hasDismissed = false;
   String? _statusError;
 
   @override
@@ -43,7 +44,8 @@ class _SubscriptionPaywallModalState extends State<SubscriptionPaywallModal> {
     super.initState();
     _loadDeviceAndConfig();
     _subStreamSubscription = _subService.subscriptionStream.listen((updated) {
-      if (updated.isActive && mounted) {
+      if (updated.isActive && mounted && !_hasDismissed) {
+        _hasDismissed = true;
         widget.onSubscribed?.call();
         Navigator.of(context).pop(true);
         ScaffoldMessenger.of(context).showSnackBar(
@@ -89,14 +91,21 @@ class _SubscriptionPaywallModalState extends State<SubscriptionPaywallModal> {
     });
 
     if (sub.isActive) {
-      widget.onSubscribed?.call();
-      Navigator.of(context).pop(true);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Kairo Premium Active! ${sub.planDisplayTitle} (${sub.formattedRemainingTime})'),
-          backgroundColor: const Color(0xFF1DB954),
-        ),
-      );
+      if (!_hasDismissed) {
+        _hasDismissed = true;
+        widget.onSubscribed?.call();
+        Navigator.of(context).pop(true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Kairo Premium Active! ${sub.planDisplayTitle} (${sub.formattedRemainingTime})'),
+            backgroundColor: const Color(0xFF1DB954),
+          ),
+        );
+      }
+    } else if (_subService.isOffline) {
+      setState(() {
+        _statusError = 'You are offline. Reconnect to internet to sync your membership status.';
+      });
     } else if (sub.state == SubscriptionState.revoked) {
       setState(() {
         _statusError = 'Device access is currently marked as REVOKED by Admin. Please message admin on WhatsApp.';
@@ -117,25 +126,28 @@ class _SubscriptionPaywallModalState extends State<SubscriptionPaywallModal> {
       _statusError = null;
     });
 
-    final success = await _subService.redeemLicenseKey(text);
+    final result = await _subService.redeemVoucherCode(text);
     if (!mounted) return;
 
     setState(() {
       _isLoading = false;
     });
 
-    if (success) {
-      widget.onSubscribed?.call();
-      Navigator.of(context).pop(true);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('License Key Redeemed Successfully! Welcome to Premium.'),
-          backgroundColor: Color(0xFF1DB954),
-        ),
-      );
+    if (result.success) {
+      if (!_hasDismissed) {
+        _hasDismissed = true;
+        widget.onSubscribed?.call();
+        Navigator.of(context).pop(true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(result.message),
+            backgroundColor: const Color(0xFF1DB954),
+          ),
+        );
+      }
     } else {
       setState(() {
-        _statusError = 'Invalid or expired license key. Please check and try again.';
+        _statusError = result.message;
       });
     }
   }

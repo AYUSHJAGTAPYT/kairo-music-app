@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers/user_session_provider.dart';
 import 'signup_flow_screens.dart';
@@ -25,9 +26,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   }
 
   void _handleLogin() async {
+    HapticFeedback.lightImpact();
     final input = _emailOrUser.text.trim();
     if (input.isEmpty) {
-      setState(() => _errorMessage = "Please enter your username or email.");
+      setState(() => _errorMessage = "Please enter your username, email, or phone number.");
+      return;
+    }
+    if (_passwordController.text.isEmpty) {
+      setState(() => _errorMessage = "Please enter your password.");
       return;
     }
 
@@ -60,6 +66,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         }
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _isLoading = false;
         final cleanMsg = e.toString().replaceAll('Exception: ', '').trim();
@@ -233,27 +240,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 ),
               ),
 
-              const SizedBox(height: 20),
-
-              // Log in without password
-              Center(
-                child: TextButton(
-                  onPressed: () {
-                    final email = _emailOrUser.text.trim();
-                    if (email.isNotEmpty) {
-                      _handleLogin();
-                    }
-                  },
-                  child: const Text(
-                    "Log in without password",
-                    style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ),
+              const SizedBox(height: 16),
             ],
           ),
         ),

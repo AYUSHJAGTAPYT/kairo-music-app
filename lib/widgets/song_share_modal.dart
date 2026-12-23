@@ -1,9 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/audio_player_service.dart';
+import '../services/palette_service.dart';
+import 'kairo_ui.dart';
 
-class SongShareModal extends StatelessWidget {
+class SongShareModal extends ConsumerWidget {
   final TrackMetadata track;
 
   const SongShareModal({super.key, required this.track});
@@ -18,38 +21,30 @@ class SongShareModal extends StatelessWidget {
     );
   }
 
-  Widget _buildPlaceholder() {
-    return Container(
-      color: const Color(0xFF282828),
-      child: const Center(
-        child: Icon(Icons.music_note, color: Colors.white54, size: 64),
-      ),
-    );
-  }
-
   @override
-  Widget build(BuildContext context) {
-    final shareUrl = "https://kairo.app/track/${track.title.toLowerCase().replaceAll(' ', '_')}";
+  Widget build(BuildContext context, WidgetRef ref) {
+    final shareUrl = "https://kairo.app/track/${Uri.encodeComponent(track.title)}";
+    final paletteAsync = ref.watch(trackPaletteProvider(track));
+    final topColor = paletteAsync.value?.gradientTop ?? const Color(0xFF5A141A);
 
     return Container(
       height: MediaQuery.of(context).size.height * 0.90,
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            Color(0xFF5A141A), // Red-amber gradient matching Song Share.png
-            Color(0xFF28070B),
-            Color(0xFF121212),
+            topColor,
+            Color.lerp(topColor, Colors.black, 0.55)!,
+            const Color(0xFF121212),
           ],
-          stops: [0.0, 0.45, 1.0],
+          stops: const [0.0, 0.45, 1.0],
         ),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
       ),
       child: SafeArea(
         child: Column(
           children: [
-            // Top Bar: 'X' on left, 'Share' centered
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
               child: Row(
@@ -71,32 +66,39 @@ class SongShareModal extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 48), // Balance close button
+                  const SizedBox(width: 48),
                 ],
               ),
             ),
 
             const Spacer(flex: 1),
 
-            // Square Artwork Preview
+            // Square Artwork Preview with soft depth matching Song Share.png
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 60.0),
-              child: AspectRatio(
-                aspectRatio: 1,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: (track.artworkUrl != null && track.artworkUrl!.isNotEmpty)
-                      ? Image.network(
-                          track.artworkUrl!,
-                          fit: BoxFit.cover,
-                          errorBuilder: (context, error, stackTrace) => (track.assetArtwork != null)
-                              ? Image.asset(track.assetArtwork!, fit: BoxFit.cover, errorBuilder: (c, e, s) => _buildPlaceholder())
-                              : _buildPlaceholder(),
-                        )
-                      : (track.assetArtwork != null)
-                          ? Image.asset(track.assetArtwork!, fit: BoxFit.cover, errorBuilder: (c, e, s) => _buildPlaceholder())
-                          : _buildPlaceholder(),
-                ),
+              padding: const EdgeInsets.symmetric(horizontal: 64.0),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final size = constraints.maxWidth;
+                  return Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.45),
+                          blurRadius: 20,
+                          offset: const Offset(0, 10),
+                        ),
+                      ],
+                    ),
+                    child: KairoArtworkImage(
+                      networkUrl: track.artworkUrl,
+                      assetPath: track.assetArtwork,
+                      width: size,
+                      height: size,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  );
+                },
               ),
             ),
             const SizedBox(height: 24),
@@ -122,10 +124,7 @@ class SongShareModal extends StatelessWidget {
                   Text(
                     track.artist,
                     textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Colors.white70,
-                      fontSize: 15,
-                    ),
+                    style: const TextStyle(color: Colors.white70, fontSize: 15),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -135,13 +134,14 @@ class SongShareModal extends StatelessWidget {
 
             const Spacer(flex: 2),
 
-            // Share Target Icons Row matching Song Share.png
+            // Two-row breathable Share Targets Grid matching Song Share.png
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 20.0),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
+              child: Wrap(
+                spacing: 26,
+                runSpacing: 18,
+                alignment: WrapAlignment.start,
                 children: [
-                  // 1. Copy Link
                   _buildShareTarget(
                     icon: Icons.link,
                     label: "Copy Link",
@@ -158,42 +158,54 @@ class SongShareModal extends StatelessWidget {
                       );
                     },
                   ),
-
-                  // 2. WhatsApp
                   _buildShareTarget(
                     icon: Icons.chat,
                     label: "WhatsApp",
                     backgroundColor: const Color(0xFF25D366),
                     iconColor: Colors.white,
                     onTap: () async {
-                      final uri = Uri.parse("whatsapp://send?text=${Uri.encodeComponent('Listen to ${track.title} on Kairo: $shareUrl')}");
-                      if (await canLaunchUrl(uri)) {
-                        await launchUrl(uri);
-                      } else {
-                        Clipboard.setData(ClipboardData(text: shareUrl));
-                        if (context.mounted) {
-                          Navigator.pop(context);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text("WhatsApp not installed. Link copied to clipboard!")),
-                          );
+                      final uri = Uri.parse(
+                        "whatsapp://send?text=${Uri.encodeComponent('Listen to ${track.title} by ${track.artist} on Kairo: $shareUrl')}",
+                      );
+                      try {
+                        if (await canLaunchUrl(uri)) {
+                          await launchUrl(uri, mode: LaunchMode.externalApplication);
+                          return;
                         }
+                      } catch (_) {}
+                      Clipboard.setData(ClipboardData(text: shareUrl));
+                      if (context.mounted) {
+                        Navigator.pop(context);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text("Link copied to clipboard!")),
+                        );
                       }
                     },
                   ),
-
-                  // 3. Twitter / X
                   _buildShareTarget(
                     icon: Icons.alternate_email,
                     label: "Twitter",
                     backgroundColor: const Color(0xFF1DA1F2),
                     iconColor: Colors.white,
                     onTap: () async {
-                      final uri = Uri.parse("https://twitter.com/intent/tweet?text=${Uri.encodeComponent('Listening to ${track.title} by ${track.artist} on Kairo! $shareUrl')}");
-                      await launchUrl(uri, mode: LaunchMode.externalApplication);
+                      final uri = Uri.parse(
+                        "https://twitter.com/intent/tweet?text=${Uri.encodeComponent('Listening to ${track.title} by ${track.artist} on Kairo! $shareUrl')}",
+                      );
+                      try {
+                        if (await canLaunchUrl(uri)) {
+                          await launchUrl(uri, mode: LaunchMode.externalApplication);
+                          return;
+                        }
+                      } catch (_) {}
+                      Clipboard.setData(ClipboardData(text: shareUrl));
+                      if (context.mounted) {
+                        Navigator.pop(context);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text("Share text copied to clipboard!")),
+                        );
+                      }
                     },
                   ),
-
-                  // 4. Messages (SMS)
                   _buildShareTarget(
                     icon: Icons.sms,
                     label: "Messages",
@@ -201,23 +213,31 @@ class SongShareModal extends StatelessWidget {
                     iconColor: Colors.white,
                     onTap: () async {
                       final uri = Uri.parse("sms:?body=${Uri.encodeComponent('Listen to ${track.title}: $shareUrl')}");
-                      if (await canLaunchUrl(uri)) {
-                        await launchUrl(uri);
+                      try {
+                        if (await canLaunchUrl(uri)) {
+                          await launchUrl(uri);
+                          return;
+                        }
+                      } catch (_) {}
+                      Clipboard.setData(ClipboardData(text: shareUrl));
+                      if (context.mounted) {
+                        Navigator.pop(context);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text("Link copied to clipboard!")),
+                        );
                       }
                     },
                   ),
-
-                  // 5. More (Native Share)
                   _buildShareTarget(
                     icon: Icons.more_horiz,
                     label: "More",
-                    backgroundColor: const Color(0xFF333333),
-                    iconColor: Colors.white,
+                    backgroundColor: Colors.white,
+                    iconColor: Colors.black,
                     onTap: () {
-                      Clipboard.setData(ClipboardData(text: "$shareUrl\n${track.title} - ${track.artist}"));
+                      Clipboard.setData(ClipboardData(text: "${track.title} - ${track.artist}\n$shareUrl"));
                       Navigator.pop(context);
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text("Shared ${track.title} to system clipboard!")),
+                        SnackBar(content: Text("Copied details for '${track.title}'")),
                       );
                     },
                   ),
@@ -239,30 +259,36 @@ class SongShareModal extends StatelessWidget {
     required Color iconColor,
     required VoidCallback onTap,
   }) {
-    return GestureDetector(
+    return PressableScale(
+      pressedScale: 0.92,
+      enableHaptic: true,
       onTap: onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 52,
-            height: 52,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: backgroundColor,
+      child: SizedBox(
+        width: 64,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                color: backgroundColor,
+                shape: BoxShape.circle,
+              ),
+              child: Center(
+                child: Icon(icon, color: iconColor, size: 24),
+              ),
             ),
-            child: Icon(icon, color: iconColor, size: 26),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            label,
-            style: const TextStyle(
-              color: Colors.white70,
-              fontSize: 11,
-              fontWeight: FontWeight.w500,
+            const SizedBox(height: 8),
+            Text(
+              label,
+              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w500),
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
